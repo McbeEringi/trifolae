@@ -69,6 +69,7 @@ struct State {
     next_fps_update_at: Instant,
     fps: f32,
     fps_limit: u32,
+    export_format: mesh::ExportFormat,
     next_frame_at: Instant,
     fps_refresh_only: bool,
     redraw_requested: bool,
@@ -107,6 +108,7 @@ pub(crate) struct PanelActions {
     pub(crate) orthographic: Option<bool>,
     pub(crate) show_guides: Option<bool>,
     pub(crate) camera_view: Option<CameraView>,
+    pub(crate) export_format: Option<mesh::ExportFormat>,
 }
 
 impl Camera {
@@ -321,6 +323,7 @@ impl State {
             next_fps_update_at: Instant::now() + Duration::from_millis(250),
             fps: 0.0,
             fps_limit: 60,
+            export_format: mesh::ExportFormat::Stl,
             next_frame_at: Instant::now(),
             fps_refresh_only: false,
             redraw_requested: true,
@@ -564,6 +567,7 @@ impl State {
                 &self.logs,
                 self.camera,
                 self.show_guides,
+                self.export_format,
             );
             if self.show_guides {
                 panel_actions.camera_view = egui_layer::show_camera_indicator(
@@ -605,6 +609,9 @@ impl State {
         }
         if let Some(view) = panel_actions.camera_view {
             self.set_camera_view(view);
+        }
+        if let Some(format) = panel_actions.export_format {
+            self.export_format = format;
         }
         self.egui_winit
             .handle_platform_output(&self.window, output.platform_output);
@@ -751,18 +758,23 @@ impl State {
     }
 
     fn export_mesh(&mut self) {
-        match mesh::export_obj_and_stl(
+        let (extension, label) = match self.export_format {
+            mesh::ExportFormat::Obj => ("obj", "OBJ"),
+            mesh::ExportFormat::Stl => ("stl", "STL (binary)"),
+        };
+        let path = PathBuf::from(format!("scene.{extension}"));
+        match mesh::export_mesh(
             &self.scene,
             mesh::DEFAULT_CELL_SIZE_MM,
-            std::path::Path::new("scene.obj"),
-            std::path::Path::new("scene.stl"),
+            self.export_format,
+            &path,
         ) {
             Ok((vertices, faces)) => {
                 eprintln!(
-                    "scene.obj / scene.stl を出力しました（頂点 {vertices}, 三角形 {faces}）"
+                    "scene.{extension} ({label}) を出力しました（頂点 {vertices}, 三角形 {faces}）"
                 );
                 self.push_log(&format!(
-                    "scene.obj / scene.stl を出力しました（頂点 {vertices}、三角形 {faces}）"
+                    "scene.{extension} ({label}) を出力しました（頂点 {vertices}、三角形 {faces}）"
                 ));
             }
             Err(error) => {
@@ -1159,19 +1171,40 @@ fn main() {
         return;
     }
     if args.first().is_some_and(|arg| arg == "--export") {
-        let cell_size_mm = args
-            .get(1)
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(mesh::DEFAULT_CELL_SIZE_MM);
+        let format_arg = args.get(1).map(String::as_str);
+        let (format, cell_arg) = match format_arg {
+            Some("obj") => (mesh::ExportFormat::Obj, args.get(2).map(String::as_str)),
+            Some("stl") => (mesh::ExportFormat::Stl, args.get(2).map(String::as_str)),
+            Some(value) if value.parse::<f32>().is_ok() => (mesh::ExportFormat::Stl, Some(value)),
+            Some(value) => {
+                eprintln!("unknown export format or cell size: {value} (choose stl or obj)");
+                std::process::exit(1);
+            }
+            None => (mesh::ExportFormat::Stl, None),
+        };
+        let cell_size_mm = match cell_arg {
+            Some(value) => match value.parse::<f32>() {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("invalid cell size: {error}");
+                    std::process::exit(1);
+                }
+            },
+            None => mesh::DEFAULT_CELL_SIZE_MM,
+        };
+        let (extension, label) = match format {
+            mesh::ExportFormat::Obj => ("obj", "OBJ"),
+            mesh::ExportFormat::Stl => ("stl", "binary STL"),
+        };
         let scene = load_scene();
-        match mesh::export_obj_and_stl(
+        match mesh::export_mesh(
             &scene,
             cell_size_mm,
-            std::path::Path::new("scene.obj"),
-            std::path::Path::new("scene.stl"),
+            format,
+            std::path::Path::new(&format!("scene.{extension}")),
         ) {
             Ok((vertices, faces)) => {
-                println!("scene.obj / scene.stl: {vertices} vertices, {faces} triangles")
+                println!("scene.{extension} ({label}): {vertices} vertices, {faces} triangles")
             }
             Err(error) => {
                 eprintln!("mesh export failed: {error}");

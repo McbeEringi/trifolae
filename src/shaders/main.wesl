@@ -143,12 +143,12 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // A changing time hash makes each actual SDF redraw visible during debugging.
-    let marker_size = 16.0;
-    if pixel.x >= viewport.view.x - marker_size && pixel.y < marker_size {
-        let redraw_tick = floor(viewport.animation.x * 1000.0);
-        let hash = fract(sin(redraw_tick * 12.9898 + 78.233) * 43758.5453);
-        let marker_color = vec3<f32>(fract(hash * 17.0), fract(hash * 31.0), fract(hash * 47.0));
-        return vec4<f32>(marker_color, 1.0);
-    }
+    // let marker_size = 16.0;
+    // if pixel.x >= viewport.view.x - marker_size && pixel.y < marker_size {
+    //     let redraw_tick = floor(viewport.animation.x * 1000.0);
+    //     let hash = fract(sin(redraw_tick * 12.9898 + 78.233) * 43758.5453);
+    //     let marker_color = vec3<f32>(fract(hash * 17.0), fract(hash * 31.0), fract(hash * 47.0));
+    //     return vec4<f32>(marker_color, 1.0);
+    // }
     return vec4<f32>(color, 1.0);
 }

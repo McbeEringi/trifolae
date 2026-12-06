@@ -16,7 +16,7 @@ The model uses a right-handed XYZ coordinate system with +Z up. The ground plane
 cargo run --release
 ```
 
-Press the logical `E` key in the viewer to create `scene.obj` and `scene.stl` using dual contouring with a 0.3 mm cell edge. For a headless export, use `cargo run --release -- --export 0.3`; the optional argument is the cell edge length in millimeters. Smaller cells capture finer details at the cost of longer export time and larger files. Run `cargo run --release -- --validate-shader` to validate the generated WGSL.
+Choose OBJ or binary STL in the viewer panel, then press logical `E` to export the selected format. Binary STL is the default. For a headless export, use `cargo run --release -- --export stl 0.3` or `cargo run --release -- --export obj 0.3`; the optional cell edge is in millimeters and defaults to 0.3. The legacy form `--export 0.3` exports binary STL. Smaller cells capture finer details at the cost of longer export time and larger files. Run `cargo run --release -- --validate-shader` to validate the generated WGSL.
 
 Edit the active scene file and save it while the app is running to update the preview. `scene.rhai` is used by default. Set `SDF_SCENE` to load another Rhai script. Changes are checked every 200 ms and the old/new distance fields morph over 0.1 seconds. Invalid input is reported in the terminal and the last valid shape remains visible. Large topology changes can cause the intermediate shape to pinch or split as the fields blend.
 

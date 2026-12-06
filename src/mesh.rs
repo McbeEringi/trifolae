@@ -7,6 +7,13 @@ use std::{
 use crate::scene::Scene;
 
 pub const DEFAULT_CELL_SIZE_MM: f32 = 0.3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    Obj,
+    #[default]
+    Stl,
+}
 const MAX_GRID_NODES: usize = 8_000_000;
 
 #[derive(Clone, Copy)]
@@ -15,15 +22,17 @@ struct Vertex {
     normal: [f32; 3],
 }
 
-pub fn export_obj_and_stl(
+pub fn export_mesh(
     scene: &Scene,
     cell_size_mm: f32,
-    obj_path: &Path,
-    stl_path: &Path,
+    format: ExportFormat,
+    path: &Path,
 ) -> Result<(usize, usize), String> {
     let mesh = dual_contour(scene, cell_size_mm)?;
-    write_obj(&mesh, obj_path)?;
-    write_stl(&mesh, stl_path)?;
+    match format {
+        ExportFormat::Obj => write_obj(&mesh, path)?,
+        ExportFormat::Stl => write_stl_binary(&mesh, path)?,
+    }
     Ok((mesh.vertices.len(), mesh.faces.len()))
 }
 
@@ -371,27 +380,27 @@ fn write_obj(mesh: &Mesh, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_stl(mesh: &Mesh, path: &Path) -> Result<(), String> {
+fn write_stl_binary(mesh: &Mesh, path: &Path) -> Result<(), String> {
+    let triangle_count = u32::try_from(mesh.faces.len())
+        .map_err(|_| "STLの三角形数がbinary STLの上限を超えています".to_owned())?;
     let mut out =
         BufWriter::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
-    writeln!(out, "solid sdf_dual_contouring").map_err(io_error)?;
-    for f in &mesh.faces {
-        let a = mesh.vertices[f[0] as usize].position;
-        let b = mesh.vertices[f[1] as usize].position;
-        let c = mesh.vertices[f[2] as usize].position;
-        let n = normalize(cross(sub(b, a), sub(c, a)));
-        writeln!(
-            out,
-            " facet normal {} {} {}\n  outer loop",
-            n[0], n[1], n[2]
-        )
+    let mut header = [0_u8; 80];
+    let description = b"Trifolae binary STL";
+    header[..description.len()].copy_from_slice(description);
+    out.write_all(&header).map_err(io_error)?;
+    out.write_all(&triangle_count.to_le_bytes())
         .map_err(io_error)?;
-        for p in [a, b, c] {
-            writeln!(out, "   vertex {} {} {}", p[0], p[1], p[2]).map_err(io_error)?;
+    for face in &mesh.faces {
+        let a = mesh.vertices[face[0] as usize].position;
+        let b = mesh.vertices[face[1] as usize].position;
+        let c = mesh.vertices[face[2] as usize].position;
+        let normal = normalize(cross(sub(b, a), sub(c, a)));
+        for value in normal.into_iter().chain(a).chain(b).chain(c) {
+            out.write_all(&value.to_le_bytes()).map_err(io_error)?;
         }
-        writeln!(out, "  endloop\n endfacet").map_err(io_error)?;
+        out.write_all(&0_u16.to_le_bytes()).map_err(io_error)?;
     }
-    writeln!(out, "endsolid sdf_dual_contouring").map_err(io_error)?;
     Ok(())
 }
 

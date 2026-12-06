@@ -9,12 +9,15 @@ pub(crate) fn show_log_panel(
     logs: &VecDeque<String>,
     camera: Camera,
     show_guides: bool,
+    export_format: crate::mesh::ExportFormat,
 ) -> (f32, PanelActions) {
     let mut actions = PanelActions::default();
     let mut fov_degrees = camera.fov_degrees;
     let mut guides = show_guides;
     let mut orthographic = camera.orthographic;
     let mut fps_limit = fps_limit as i32;
+    let export_format_before = export_format;
+    let mut export_format = export_format;
     let panel = egui::Panel::bottom("log_panel")
         .resizable(true)
         .default_size(132.0)
@@ -47,6 +50,26 @@ pub(crate) fn show_log_panel(
                     actions.fps_limit = Some(fps_limit as u32);
                 }
                 ui.separator();
+                egui::ComboBox::from_id_salt("export_format")
+                    .selected_text(match export_format {
+                        crate::mesh::ExportFormat::Obj => "OBJ",
+                        crate::mesh::ExportFormat::Stl => "STL (binary)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut export_format,
+                            crate::mesh::ExportFormat::Stl,
+                            "STL (binary)",
+                        );
+                        ui.selectable_value(
+                            &mut export_format,
+                            crate::mesh::ExportFormat::Obj,
+                            "OBJ",
+                        );
+                    });
+                if export_format != export_format_before {
+                    actions.export_format = Some(export_format);
+                }
                 actions.reset_camera = ui.button("カメラリセット").clicked();
                 let slider = ui
                     .add_enabled_ui(!orthographic, |ui| {
