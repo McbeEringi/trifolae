@@ -1,0 +1,54 @@
+use wesl::{CompileOptions, Compiler, resolver::VirtualResolver};
+
+pub fn compose(from: &str, to: &str) -> Result<String, String> {
+    let from = rename_scene_functions(from, "from");
+    let to = rename_scene_functions(to, "to");
+    let scene_module = format!("{from}\n{to}");
+
+    let mut resolver = VirtualResolver::new();
+    resolver.add_module(
+        "package::main".parse().expect("valid WESL module path"),
+        include_str!("shaders/main.wesl").into(),
+    );
+    resolver.add_module(
+        "package::scene".parse().expect("valid WESL module path"),
+        format!(
+            "import package::sdf_utils::{{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse}};\n{scene_module}"
+        )
+        .into(),
+    );
+    resolver.add_module(
+        "package::sdf_utils"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/sdf_utils.wesl").into(),
+    );
+    resolver.add_module(
+        "package::grid".parse().expect("valid WESL module path"),
+        include_str!("shaders/grid.wesl").into(),
+    );
+    resolver.add_module(
+        "package::render_state"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/render_state.wesl").into(),
+    );
+
+    let options = CompileOptions {
+        keep_main: true,
+        ..Default::default()
+    };
+    Compiler::new_with_resolver(options, resolver)
+        .compile_module(&"package::main".parse().expect("valid WESL module path"))
+        .map(|compiled| compiled.syntax.to_string())
+        .map_err(|error| format!("WESL: {error}"))
+}
+
+fn rename_scene_functions(functions: &str, suffix: &str) -> String {
+    functions
+        .replace("fn scene_sdf(", &format!("public fn scene_sdf_{suffix}("))
+        .replace(
+            "fn scene_material(",
+            &format!("public fn scene_material_{suffix}("),
+        )
+}

@@ -4,7 +4,10 @@ use std::{
     path::Path,
 };
 
-use crate::sexpr::Scene;
+use crate::scene::Scene;
+
+pub const DEFAULT_CELL_SIZE_MM: f32 = 0.3;
+const MAX_GRID_NODES: usize = 8_000_000;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -14,11 +17,11 @@ struct Vertex {
 
 pub fn export_obj_and_stl(
     scene: &Scene,
-    resolution: usize,
+    cell_size_mm: f32,
     obj_path: &Path,
     stl_path: &Path,
 ) -> Result<(usize, usize), String> {
-    let mesh = dual_contour(scene, resolution)?;
+    let mesh = dual_contour(scene, cell_size_mm)?;
     write_obj(&mesh, obj_path)?;
     write_stl(&mesh, stl_path)?;
     Ok((mesh.vertices.len(), mesh.faces.len()))
@@ -29,23 +32,30 @@ struct Mesh {
     faces: Vec<[u32; 3]>,
 }
 
-fn dual_contour(scene: &Scene, resolution: usize) -> Result<Mesh, String> {
-    if !(8..=160).contains(&resolution) {
-        return Err("解像度は8〜160の範囲にしてください".into());
+fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
+    if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
+        return Err("セルサイズは正の有限値（mm）で指定してください".into());
     }
     let (mut min, mut max) = scene.bounds();
-    let longest = (0..3).map(|a| max[a] - min[a]).fold(0.0_f32, f32::max);
-    let padding = longest / resolution as f32 * 2.0;
+    let padding = cell_size_mm * 2.0;
     for a in 0..3 {
         min[a] -= padding;
         max[a] += padding;
     }
     let steps = std::array::from_fn::<_, 3, _>(|a| {
-        ((resolution as f32 * (max[a] - min[a]) / (longest + 2.0 * padding)).ceil() as usize).max(8)
+        ((max[a] - min[a]) / cell_size_mm).ceil().max(1.0) as usize
     });
     let dims = [steps[0] + 1, steps[1] + 1, steps[2] + 1];
     let spacing = std::array::from_fn::<_, 3, _>(|a| (max[a] - min[a]) / steps[a] as f32);
-    let node_count = dims[0] * dims[1] * dims[2];
+    let node_count = dims[0]
+        .checked_mul(dims[1])
+        .and_then(|count| count.checked_mul(dims[2]))
+        .ok_or_else(|| "指定したセルサイズでは格子が大きすぎます".to_owned())?;
+    if node_count > MAX_GRID_NODES {
+        return Err(format!(
+            "格子が大きすぎます（{node_count}点）。セルサイズを大きくしてください（上限 {MAX_GRID_NODES}点）"
+        ));
+    }
     let node_index = |x: usize, y: usize, z: usize| (x * dims[1] + y) * dims[2] + z;
     let position = |x: usize, y: usize, z: usize| {
         [

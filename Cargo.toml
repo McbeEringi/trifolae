@@ -13,4 +13,4 @@ png = "0.18"
 rhai = "1"
 wgpu = "30"
 winit = "0.30"
-
+wesl = "0.6"

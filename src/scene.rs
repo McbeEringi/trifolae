@@ -1,11 +1,5 @@
-#[derive(Debug)]
-enum Expr {
-    Atom(String),
-    List(Vec<Expr>),
-}
-
-#[derive(Debug)]
-enum Shape {
+#[derive(Debug, Clone)]
+pub(crate) enum Shape {
     Sphere {
         center: [f32; 3],
         radius: f32,
@@ -58,10 +52,6 @@ enum Shape {
         k: f32,
         shapes: Vec<Shape>,
     },
-    Hull {
-        k: f32,
-        shapes: Vec<Shape>,
-    },
     Minkowski {
         planes: Vec<([f32; 3], f32)>,
         bounds: ([f32; 3], [f32; 3]),
@@ -69,7 +59,7 @@ enum Shape {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Material {
+pub(crate) struct Material {
     color: [f32; 3],
     opacity: f32,
 }
@@ -83,27 +73,15 @@ impl Default for Material {
     }
 }
 
-pub fn compile(source: &str) -> Result<String, String> {
-    Ok(parse(source)?.wgsl())
-}
-
-pub fn parse(source: &str) -> Result<Scene, String> {
-    let tokens = tokenize(source)?;
-    let mut cursor = 0;
-    let expr = parse_expr(&tokens, &mut cursor)?;
-    if cursor != tokens.len() {
-        return Err("複数の式があります。ルート形状は1つにしてください".into());
-    }
-    Ok(Scene {
-        shape: parse_shape(expr)?,
-    })
-}
-
 pub struct Scene {
     shape: Shape,
 }
 
 impl Scene {
+    pub(crate) fn new(shape: Shape) -> Self {
+        Self { shape }
+    }
+
     pub fn wgsl(&self) -> String {
         format!(
             "fn scene_sdf(p: vec3<f32>) -> f32 {{\n    return {};\n}}\n\
@@ -128,305 +106,24 @@ impl Scene {
     }
 }
 
-fn tokenize(source: &str) -> Result<Vec<String>, String> {
-    let mut tokens = Vec::new();
-    let mut atom = String::new();
-    let mut comment = false;
-    for ch in source.chars() {
-        if comment {
-            if ch == '\n' {
-                comment = false;
-            }
-            continue;
-        }
-        match ch {
-            ';' => {
-                if !atom.is_empty() {
-                    tokens.push(std::mem::take(&mut atom));
-                }
-                comment = true;
-            }
-            '(' | ')' => {
-                if !atom.is_empty() {
-                    tokens.push(std::mem::take(&mut atom));
-                }
-                tokens.push(ch.to_string());
-            }
-            c if c.is_whitespace() => {
-                if !atom.is_empty() {
-                    tokens.push(std::mem::take(&mut atom));
-                }
-            }
-            c => atom.push(c),
-        }
-    }
-    if !atom.is_empty() {
-        tokens.push(atom);
-    }
-    if tokens.is_empty() {
-        return Err("入力が空です".into());
-    }
-    Ok(tokens)
-}
-
-fn parse_expr(tokens: &[String], cursor: &mut usize) -> Result<Expr, String> {
-    let token = tokens.get(*cursor).ok_or("式が途中で終わっています")?;
-    *cursor += 1;
-    if token == "(" {
-        let mut items = Vec::new();
-        loop {
-            match tokens.get(*cursor).map(String::as_str) {
-                Some(")") => {
-                    *cursor += 1;
-                    break;
-                }
-                None => return Err("閉じ括弧 ')' がありません".into()),
-                _ => items.push(parse_expr(tokens, cursor)?),
-            }
-        }
-        if items.is_empty() {
-            return Err("空のリストは使えません".into());
-        }
-        Ok(Expr::List(items))
-    } else if token == ")" {
-        Err("予期しない閉じ括弧 ')' です".into())
-    } else {
-        Ok(Expr::Atom(token.clone()))
-    }
-}
-
-fn parse_shape(expr: Expr) -> Result<Shape, String> {
-    let Expr::List(mut items) = expr else {
-        return Err("形状はリストで記述してください。例: (sphere (0 0 0) 1)".into());
-    };
-    let op = atom(items.remove(0))?;
-    match op.as_str() {
-        "sphere" if (2..=4).contains(&items.len()) => {
-            let center = vector3(items.remove(0))?;
-            let radius = number(items.remove(0))?;
-            if radius <= 0.0 {
-                return Err("sphereの半径は0より大きくしてください".into());
-            }
-            let material = parse_material_options(items)?;
-            Ok(Shape::Sphere {
-                center,
-                radius,
-                material,
-            })
-        }
-        "box" if (2..=4).contains(&items.len()) => {
-            let center = vector3(items.remove(0))?;
-            let half_size = vector3(items.remove(0))?;
-            if half_size.iter().any(|v| *v <= 0.0) {
-                return Err("boxの半サイズはすべて0より大きくしてください".into());
-            }
-            let material = parse_material_options(items)?;
-            Ok(Shape::Box {
-                center,
-                half_size,
-                material,
-            })
-        }
-        "cylinder" if (3..=5).contains(&items.len()) => {
-            let center = vector3(items.remove(0))?;
-            let radius = number(items.remove(0))?;
-            let height = number(items.remove(0))?;
-            if radius <= 0.0 || height <= 0.0 {
-                return Err("cylinderの半径と高さは0より大きくしてください".into());
-            }
-            let material = parse_material_options(items)?;
-            Ok(Shape::Cylinder {
-                center,
-                radius,
-                height,
-                material,
-            })
-        }
-        "translate" if items.len() == 2 => {
-            let offset = vector3(items.remove(0))?;
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::Translate { offset, shape })
-        }
-        "scale" if items.len() == 2 => {
-            let factor = vector3(items.remove(0))?;
-            if factor.iter().any(|value| value.abs() <= f32::EPSILON) {
-                return Err("scaleの各値は0以外にしてください".into());
-            }
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::Scale { factor, shape })
-        }
-        "rotate" if items.len() == 2 => {
-            let degrees = vector3(items.remove(0))?;
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::Rotate { degrees, shape })
-        }
-        "offset" if items.len() == 2 => {
-            let amount = number(items.remove(0))?;
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::Offset { amount, shape })
-        }
-        "material-color" if items.len() == 2 => {
-            let color = vector3(items.remove(0))?;
-            if color.iter().any(|value| !(0.0..=1.0).contains(value)) {
-                return Err("colorの各値は0〜1にしてください".into());
-            }
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::MaterialColor { color, shape })
-        }
-        "material-opacity" if items.len() == 2 => {
-            let opacity = number(items.remove(0))?;
-            if !(0.0..=1.0).contains(&opacity) {
-                return Err("opacityは0〜1にしてください".into());
-            }
-            let shape = Box::new(parse_shape(items.remove(0))?);
-            Ok(Shape::MaterialOpacity { opacity, shape })
-        }
-        "smooth-union" | "union" if items.len() >= 3 => {
-            let k = number(items.remove(0))?;
-            if k <= 0.0 {
-                return Err("unionのsmoothnessは0より大きくしてください".into());
-            }
-            let shapes = items
-                .into_iter()
-                .map(parse_shape)
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Shape::SmoothUnion { k, shapes })
-        }
-        "difference" if items.len() >= 3 => {
-            let k = number(items.remove(0))?;
-            if k <= 0.0 {
-                return Err("differenceのsmoothnessは0より大きくしてください".into());
-            }
-            let shapes = items
-                .into_iter()
-                .map(parse_shape)
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Shape::SmoothDifference { k, shapes })
-        }
-        "intersection" if items.len() >= 3 => {
-            let k = number(items.remove(0))?;
-            if k <= 0.0 {
-                return Err("intersectionのsmoothnessは0より大きくしてください".into());
-            }
-            let shapes = items
-                .into_iter()
-                .map(parse_shape)
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Shape::SmoothIntersection { k, shapes })
-        }
-        "hull" if items.len() >= 2 => {
-            let shapes = items
-                .into_iter()
-                .map(parse_shape)
-                .collect::<Result<Vec<_>, _>>()?;
-            let (min, max) = shapes.iter().map(Shape::bounds).fold(
-                ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
-                |(min, max), (shape_min, shape_max)| {
-                    (component_min(min, shape_min), component_max(max, shape_max))
-                },
-            );
-            let k = (0..3)
-                .map(|axis| max[axis] - min[axis])
-                .fold(0.0_f32, f32::max);
-            Ok(Shape::Hull {
-                k: k.max(0.001),
-                shapes,
-            })
-        }
-        "minkowski" if items.len() >= 2 => {
-            let shapes = items
-                .into_iter()
-                .map(parse_shape)
-                .collect::<Result<Vec<_>, _>>()?;
-            let bounds = shapes.iter().map(Shape::bounds).fold(
-                ([0.0; 3], [0.0; 3]),
-                |(min, max), (shape_min, shape_max)| (add(min, shape_min), add(max, shape_max)),
-            );
-            let planes = minkowski_planes(&shapes);
-            Ok(Shape::Minkowski { planes, bounds })
-        }
-        "sphere" => Err("sphereの書式: (sphere (x y z) radius)".into()),
-        "box" => Err("boxの書式: (box (x y z) (half-x half-y half-z))".into()),
-        "cylinder" => Err("cylinderの書式: (cylinder (x y z) radius height)".into()),
-        "translate" | "scale" | "rotate" => Err(format!("{op}の書式: ({op} (x y z) shape)")),
-        "offset" => Err("offsetの書式: (offset distance shape)".into()),
-        "material-color" | "material-opacity" => Err(format!("{op}の材質指定が不正です")),
-        "smooth-union" | "union" | "difference" | "intersection" => {
-            Err(format!("{op}の書式: ({op} smoothness shape shape ...)"))
-        }
-        "hull" => Err("hullには2つ以上の形状が必要です".into()),
-        "minkowski" => Err("minkowskiには2つ以上の形状が必要です".into()),
-        _ => Err(format!("未対応の形状/演算子: {op}")),
-    }
-}
-
-fn atom(expr: Expr) -> Result<String, String> {
-    match expr {
-        Expr::Atom(value) => Ok(value),
-        Expr::List(_) => Err("演算子名を期待しました".into()),
-    }
-}
-
-fn parse_material_options(options: Vec<Expr>) -> Result<Material, String> {
-    let mut material = Material::default();
-    for option in options {
-        let Expr::List(mut fields) = option else {
-            return Err("材質は (color r g b) または (opacity a) で指定してください".into());
-        };
-        let name = atom(fields.remove(0))?;
-        match name.as_str() {
-            "color" if fields.len() == 3 => {
-                let color = [
-                    number(fields.remove(0))?,
-                    number(fields.remove(0))?,
-                    number(fields.remove(0))?,
-                ];
-                if color.iter().any(|v| !(0.0..=1.0).contains(v)) {
-                    return Err("colorの各値は0〜1にしてください".into());
-                }
-                material.color = color;
-            }
-            "opacity" if fields.len() == 1 => {
-                let opacity = number(fields.remove(0))?;
-                if !(0.0..=1.0).contains(&opacity) {
-                    return Err("opacityは0〜1にしてください".into());
-                }
-                material.opacity = opacity;
-            }
-            "color" => return Err("colorの書式: (color red green blue)".into()),
-            "opacity" => return Err("opacityの書式: (opacity alpha)".into()),
-            _ => return Err(format!("未対応の材質プロパティ: {name}")),
-        }
-    }
-    Ok(material)
-}
-
-fn number(expr: Expr) -> Result<f32, String> {
-    let value = atom(expr)?
-        .parse::<f32>()
-        .map_err(|_| "数値を読み取れません".to_string())?;
-    if !value.is_finite() {
-        return Err("数値は有限値にしてください".into());
-    }
-    Ok(value)
-}
-
-fn vector3(expr: Expr) -> Result<[f32; 3], String> {
-    let Expr::List(items) = expr else {
-        return Err("座標は (x y z) の形式にしてください".into());
-    };
-    if items.len() != 3 {
-        return Err("座標にはx, y, zの3つの値が必要です".into());
-    }
-    let mut values = items.into_iter().map(number);
-    Ok([
-        values.next().unwrap()?,
-        values.next().unwrap()?,
-        values.next().unwrap()?,
-    ])
-}
-
 impl Shape {
+    pub(crate) fn hull(shapes: Vec<Self>) -> Self {
+        let (min, max) = union_bounds(&shapes);
+        let k = (0..3)
+            .map(|axis| max[axis] - min[axis])
+            .fold(0.001, f32::max);
+        Self::SmoothUnion { k, shapes }
+    }
+
+    pub(crate) fn minkowski(shapes: Vec<Self>) -> Self {
+        let bounds = shapes.iter().map(Self::bounds).fold(
+            ([0.0; 3], [0.0; 3]),
+            |(min, max), (shape_min, shape_max)| (add(min, shape_min), add(max, shape_max)),
+        );
+        let planes = minkowski_planes(&shapes);
+        Self::Minkowski { planes, bounds }
+    }
+
     fn wgsl(&self) -> String {
         self.wgsl_at("p")
     }
@@ -475,9 +172,7 @@ impl Shape {
             Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
                 shape.wgsl_at(p)
             }
-            Shape::SmoothUnion { k, shapes } | Shape::Hull { k, shapes } => {
-                fold_wgsl(shapes, p, *k, "smooth_min")
-            }
+            Shape::SmoothUnion { k, shapes } => fold_wgsl(shapes, p, *k, "smooth_min"),
             Shape::SmoothIntersection { k, shapes } => fold_wgsl(shapes, p, *k, "smooth_max"),
             Shape::SmoothDifference { k, shapes } => {
                 let mut shapes = shapes.iter();
@@ -537,9 +232,7 @@ impl Shape {
                 |shape| shape.material_wgsl_at(p),
             ),
             Shape::Minkowski { .. } => material_wgsl(Material::default()),
-            Shape::SmoothUnion { k, shapes } | Shape::Hull { k, shapes } => {
-                fold_material_wgsl(shapes, p, *k, "smooth_min")
-            }
+            Shape::SmoothUnion { k, shapes } => fold_material_wgsl(shapes, p, *k, "smooth_min"),
             Shape::SmoothIntersection { k, shapes } => {
                 fold_material_wgsl(shapes, p, *k, "smooth_max")
             }
@@ -582,9 +275,7 @@ impl Shape {
             Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
                 shape.distance(p)
             }
-            Shape::SmoothUnion { k, shapes } | Shape::Hull { k, shapes } => {
-                fold_distance(shapes, p, *k, smooth_min)
-            }
+            Shape::SmoothUnion { k, shapes } => fold_distance(shapes, p, *k, smooth_min),
             Shape::SmoothIntersection { k, shapes } => fold_distance(shapes, p, *k, smooth_max),
             Shape::SmoothDifference { k, shapes } => {
                 let mut iter = shapes.iter();
@@ -636,7 +327,7 @@ impl Shape {
             Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
                 shape.bounds()
             }
-            Shape::SmoothUnion { k, shapes } | Shape::Hull { k, shapes } => {
+            Shape::SmoothUnion { k, shapes } => {
                 let (min, max) = union_bounds(shapes);
                 let pad = [*k * 0.25; 3];
                 (sub(min, pad), add(max, pad))
@@ -685,7 +376,7 @@ impl Shape {
             Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
                 shape.support(normal)
             }
-            Shape::SmoothUnion { k, shapes } | Shape::Hull { k, shapes } => {
+            Shape::SmoothUnion { k, shapes } => {
                 shapes
                     .iter()
                     .map(|shape| shape.support(normal))

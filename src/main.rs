@@ -1,6 +1,10 @@
+mod egui_layer;
 mod mesh;
 mod rhai_scene;
-mod sexpr;
+mod scene;
+mod shader;
+mod wgpu_layer;
+mod wgpu_util;
 
 use std::{
     collections::VecDeque,
@@ -9,9 +13,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
-
-#[cfg(target_os = "linux")]
-use std::process::Command;
 
 use winit::{
     application::ApplicationHandler,
@@ -25,10 +26,6 @@ const MIN_CAMERA_DISTANCE: f32 = 0.5;
 const MAX_CAMERA_DISTANCE: f32 = 5000.0;
 const MAX_CAMERA_PITCH: f32 = std::f32::consts::FRAC_PI_2;
 const REFERENCE_CUBE_SIZE_MM: f32 = 50.0;
-const GLYPH_ATLAS_WIDTH: u32 = 512;
-const GLYPH_CELL_WIDTH: u32 = 32;
-const GLYPH_CELL_HEIGHT: u32 = 40;
-const GLYPH_FONT_SIZE: f32 = 28.0;
 
 struct State {
     // Drop UI/clipboard handles first, then GPU resources, and keep the window alive
@@ -48,7 +45,7 @@ struct State {
     scene_view_height: u32,
     scene_path: PathBuf,
     last_input_source: String,
-    last_source: String,
+    scene: scene::Scene,
     current_functions: String,
     morph_started: Instant,
     morph_duration: Duration,
@@ -81,7 +78,7 @@ struct State {
 }
 
 #[derive(Clone, Copy)]
-struct Camera {
+pub(crate) struct Camera {
     target: [f32; 3],
     yaw: f32,
     pitch: f32,
@@ -93,7 +90,7 @@ struct Camera {
 }
 
 #[derive(Clone, Copy)]
-enum CameraView {
+pub(crate) enum CameraView {
     PositiveX,
     NegativeX,
     PositiveY,
@@ -103,21 +100,31 @@ enum CameraView {
 }
 
 #[derive(Default)]
-struct PanelActions {
-    reset_camera: bool,
-    fps_limit: Option<u32>,
-    fov_degrees: Option<f32>,
-    orthographic: Option<bool>,
-    show_guides: Option<bool>,
-    camera_view: Option<CameraView>,
+pub(crate) struct PanelActions {
+    pub(crate) reset_camera: bool,
+    pub(crate) fps_limit: Option<u32>,
+    pub(crate) fov_degrees: Option<f32>,
+    pub(crate) orthographic: Option<bool>,
+    pub(crate) show_guides: Option<bool>,
+    pub(crate) camera_view: Option<CameraView>,
+}
+
+impl Camera {
+    pub(crate) fn screen_axes(self) -> ([f32; 3], [f32; 3]) {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let right = [-sin_yaw, cos_yaw, 0.0];
+        let up = [-cos_yaw * sin_pitch, -sin_yaw * sin_pitch, cos_pitch];
+        (right, up)
+    }
 }
 
 impl Default for Camera {
     fn default() -> Self {
         Self {
             target: [0.0; 3],
-            yaw: 0.0,
-            pitch: 0.25,
+            yaw: std::f32::consts::FRAC_PI_4,
+            pitch: 0.35,
             distance: 80.0,
             ortho_half_height: 40.0,
             fov_degrees: 55.0,
@@ -132,8 +139,7 @@ impl State {
         let size = window.inner_size();
         let scene_path = active_scene_path();
         let source = fs::read_to_string(&scene_path).expect("read scene source");
-        let compiled_source = compile_scene_source(&scene_path, &source).expect("compile scene");
-        let scene = sexpr::parse(&compiled_source).expect("parse scene");
+        let scene = rhai_scene::compile(&source).expect("compile scene");
         let scene_function = scene.wgsl();
         let (scene_min, scene_max) = scene.bounds();
         let scene_frame_size = (0..3)
@@ -144,7 +150,7 @@ impl State {
             .saturating_sub((132.0 * window.scale_factor() as f32) as u32)
             .max(1);
         let mut initial_camera = Camera::default();
-        initial_camera.distance = fit_distance_for_cube(
+        initial_camera.distance = wgpu_layer::fit_distance_for_cube(
             initial_camera,
             size.width,
             initial_scene_view_height,
@@ -176,7 +182,8 @@ impl State {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        let (_glyph_texture, glyph_view, glyph_sampler) = create_glyph_atlas(&device, &queue);
+        let (_glyph_texture, glyph_view, glyph_sampler) =
+            wgpu_util::create_glyph_atlas(&device, &queue);
 
         let resolution = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport and visual scales"),
@@ -187,7 +194,7 @@ impl State {
         queue.write_buffer(
             &resolution,
             0,
-            &camera_bytes(
+            &wgpu_layer::camera_bytes(
                 config.width,
                 initial_scene_view_height,
                 initial_camera,
@@ -253,10 +260,12 @@ impl State {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader_source = scene_shader_source(&scene_function, &scene_function);
-        let pipeline = create_pipeline(&device, config.format, &pipeline_layout, &shader_source);
+        let shader_source =
+            shader::compose(&scene_function, &scene_function).expect("compose WESL shader");
+        let pipeline =
+            wgpu_layer::create_pipeline(&device, config.format, &pipeline_layout, &shader_source);
         let egui_ctx = egui::Context::default();
-        install_japanese_font(&egui_ctx);
+        egui_layer::install_japanese_font(&egui_ctx);
         let egui_winit = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -288,7 +297,7 @@ impl State {
             scene_view_height: initial_scene_view_height,
             scene_path,
             last_input_source: source,
-            last_source: compiled_source,
+            scene,
             current_functions: scene_function,
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),
@@ -347,12 +356,19 @@ impl State {
         if source == self.last_input_source {
             return;
         }
-        match compile_scene_source(&self.scene_path, &source)
-            .and_then(|compiled| sexpr::compile(&compiled).map(|functions| (compiled, functions)))
-        {
-            Ok((compiled_source, scene_function)) => {
-                let shader_source = scene_shader_source(&self.current_functions, &scene_function);
-                self.pipeline = create_pipeline(
+        match rhai_scene::compile(&source) {
+            Ok(scene) => {
+                let scene_function = scene.wgsl();
+                let shader_source = match shader::compose(&self.current_functions, &scene_function)
+                {
+                    Ok(source) => source,
+                    Err(error) => {
+                        eprintln!("WESLシェーダーの生成に失敗: {error}");
+                        self.push_log(&format!("WESLシェーダーの生成に失敗: {error}"));
+                        return;
+                    }
+                };
+                self.pipeline = wgpu_layer::create_pipeline(
                     &self.device,
                     self.config.format,
                     &self.pipeline_layout,
@@ -360,7 +376,7 @@ impl State {
                 );
                 self.current_functions = scene_function;
                 self.last_input_source = source;
-                self.last_source = compiled_source;
+                self.scene = scene;
                 self.camera.morph = 0.0;
                 self.morph_started = Instant::now();
                 self.update_camera();
@@ -387,7 +403,7 @@ impl State {
         self.queue.write_buffer(
             &self.resolution,
             0,
-            &camera_bytes(
+            &wgpu_layer::camera_bytes(
                 width,
                 self.scene_view_height.min(height).max(1),
                 self.camera,
@@ -403,7 +419,7 @@ impl State {
         self.queue.write_buffer(
             &self.resolution,
             0,
-            &camera_bytes(
+            &wgpu_layer::camera_bytes(
                 self.config.width,
                 self.scene_view_height.min(self.config.height).max(1),
                 self.camera,
@@ -416,15 +432,7 @@ impl State {
     }
 
     fn pan_by_pixels(&mut self, dx: f32, dy: f32) {
-        let (sin_yaw, cos_yaw) = self.camera.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.camera.pitch.sin_cos();
-        let right = [cos_yaw, 0.0, -sin_yaw];
-        let forward = [-sin_yaw * cos_pitch, -sin_pitch, -cos_yaw * cos_pitch];
-        let up = [
-            right[1] * forward[2] - right[2] * forward[1],
-            right[2] * forward[0] - right[0] * forward[2],
-            right[0] * forward[1] - right[1] * forward[0],
-        ];
+        let (right, up) = self.camera.screen_axes();
         let focal_scale = 1.0 / (self.camera.fov_degrees.to_radians() * 0.5).tan();
         let world_per_pixel = if self.camera.orthographic {
             2.0 * self.camera.ortho_half_height / self.scene_view_height.max(1) as f32
@@ -457,12 +465,12 @@ impl State {
 
     fn set_camera_view(&mut self, view: CameraView) {
         let (yaw, pitch) = match view {
-            CameraView::PositiveX => (std::f32::consts::FRAC_PI_2, 0.0),
-            CameraView::NegativeX => (-std::f32::consts::FRAC_PI_2, 0.0),
-            CameraView::PositiveY => (self.camera.yaw, MAX_CAMERA_PITCH),
-            CameraView::NegativeY => (self.camera.yaw, -MAX_CAMERA_PITCH),
-            CameraView::PositiveZ => (0.0, 0.0),
-            CameraView::NegativeZ => (std::f32::consts::PI, 0.0),
+            CameraView::PositiveX => (0.0, 0.0),
+            CameraView::NegativeX => (std::f32::consts::PI, 0.0),
+            CameraView::PositiveY => (std::f32::consts::FRAC_PI_2, 0.0),
+            CameraView::NegativeY => (-std::f32::consts::FRAC_PI_2, 0.0),
+            CameraView::PositiveZ => (self.camera.yaw, MAX_CAMERA_PITCH),
+            CameraView::NegativeZ => (self.camera.yaw, -MAX_CAMERA_PITCH),
         };
         self.camera.yaw = yaw;
         self.camera.pitch = pitch;
@@ -526,7 +534,7 @@ impl State {
         self.queue.write_buffer(
             &self.resolution,
             0,
-            &camera_bytes(
+            &wgpu_layer::camera_bytes(
                 self.config.width,
                 self.scene_view_height.min(self.config.height).max(1),
                 self.camera,
@@ -549,7 +557,7 @@ impl State {
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
         let output = self.egui_ctx.run_ui(raw_input, |ui| {
-            (scene_height_points, panel_actions) = show_log_panel(
+            (scene_height_points, panel_actions) = egui_layer::show_log_panel(
                 ui,
                 self.fps,
                 self.fps_limit,
@@ -558,8 +566,11 @@ impl State {
                 self.show_guides,
             );
             if self.show_guides {
-                panel_actions.camera_view =
-                    show_camera_indicator(&self.egui_ctx, scene_height_points, self.camera);
+                panel_actions.camera_view = egui_layer::show_camera_indicator(
+                    &self.egui_ctx,
+                    scene_height_points,
+                    self.camera,
+                );
             }
         });
         let scene_view_height = (scene_height_points * output.pixels_per_point)
@@ -740,17 +751,9 @@ impl State {
     }
 
     fn export_mesh(&mut self) {
-        let scene = match sexpr::parse(&self.last_source) {
-            Ok(scene) => scene,
-            Err(error) => {
-                eprintln!("有効なシーンをエクスポートできません: {error}");
-                self.push_log(&format!("シーンをエクスポートできません: {error}"));
-                return;
-            }
-        };
         match mesh::export_obj_and_stl(
-            &scene,
-            64,
+            &self.scene,
+            mesh::DEFAULT_CELL_SIZE_MM,
             std::path::Path::new("scene.obj"),
             std::path::Path::new("scene.stl"),
         ) {
@@ -770,586 +773,15 @@ impl State {
     }
 }
 
-fn show_log_panel(
-    ui: &mut egui::Ui,
-    fps: f32,
-    fps_limit: u32,
-    logs: &VecDeque<String>,
-    camera: Camera,
-    show_guides: bool,
-) -> (f32, PanelActions) {
-    let mut actions = PanelActions::default();
-    let mut fov_degrees = camera.fov_degrees;
-    let mut guides = show_guides;
-    let mut orthographic = camera.orthographic;
-    let mut fps_limit = fps_limit as i32;
-    let panel = egui::Panel::bottom("log_panel")
-        .resizable(true)
-        .default_size(132.0)
-        .size_range(76.0..=320.0)
-        .frame(
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 19, 28))
-                .inner_margin(egui::Margin::same(8)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("ログ");
-                ui.separator();
-                ui.label(format!("wgpu FPS {:.0}", fps));
-                ui.separator();
-                let fps_slider = ui.add_sized(
-                    [190.0, ui.spacing().interact_size.y],
-                    egui::Slider::new(&mut fps_limit, 0..=120)
-                        .step_by(5.0)
-                        .custom_formatter(|value, _| {
-                            if value == 0.0 {
-                                "制限なし".to_owned()
-                            } else {
-                                format!("{value:.0} FPS")
-                            }
-                        })
-                        .text("FPS上限"),
-                );
-                if fps_slider.changed() {
-                    actions.fps_limit = Some(fps_limit as u32);
-                }
-                ui.separator();
-                actions.reset_camera = ui.button("カメラリセット").clicked();
-                let slider = ui
-                    .add_enabled_ui(!orthographic, |ui| {
-                        ui.add_sized(
-                            [220.0, ui.spacing().interact_size.y],
-                            egui::Slider::new(&mut fov_degrees, 1.0..=120.0)
-                                .text("視野角")
-                                .max_decimals(1),
-                        )
-                    })
-                    .inner;
-                if slider.changed() {
-                    actions.fov_degrees = Some(fov_degrees);
-                }
-                if ui.checkbox(&mut orthographic, "正投影").changed() {
-                    actions.orthographic = Some(orthographic);
-                }
-                if ui.checkbox(&mut guides, "グリッド・軸").changed() {
-                    actions.show_guides = Some(guides);
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for message in logs {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(message)
-                                    .monospace()
-                                    .color(egui::Color32::from_rgb(205, 215, 230)),
-                            )
-                            .selectable(true),
-                        );
-                    }
-                });
-        });
-    (panel.response.rect.top(), actions)
-}
-
-fn show_camera_indicator(
-    ctx: &egui::Context,
-    viewport_bottom: f32,
-    camera: Camera,
-) -> Option<CameraView> {
-    let area_size = egui::vec2(116.0, 116.0);
-    let position = egui::pos2(12.0, (viewport_bottom - area_size.y - 12.0).max(0.0));
-    let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = camera.pitch.sin_cos();
-    let right = [cos_yaw, 0.0, -sin_yaw];
-    let forward = [-sin_yaw * cos_pitch, -sin_pitch, -cos_yaw * cos_pitch];
-    let up = [
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0],
-    ];
-    let axes = [
-        (
-            "X",
-            [1.0, 0.0, 0.0],
-            egui::Color32::from_rgb(255, 62, 54),
-            egui::Color32::from_rgb(116, 47, 48),
-            CameraView::PositiveX,
-            CameraView::NegativeX,
-        ),
-        (
-            "Y",
-            [0.0, 1.0, 0.0],
-            egui::Color32::from_rgb(72, 235, 104),
-            egui::Color32::from_rgb(48, 113, 67),
-            CameraView::PositiveY,
-            CameraView::NegativeY,
-        ),
-        (
-            "Z",
-            [0.0, 0.0, 1.0],
-            egui::Color32::from_rgb(70, 153, 255),
-            egui::Color32::from_rgb(45, 79, 127),
-            CameraView::PositiveZ,
-            CameraView::NegativeZ,
-        ),
-    ];
-    let mut selected = None;
-    egui::Area::new(egui::Id::unique("camera_indicator"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(position)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(area_size, egui::Sense::hover());
-            let painter = ui.painter().with_clip_rect(rect);
-            let center = rect.center();
-            for (name, axis, positive_color, negative_color, positive_view, negative_view) in axes {
-                let projected_x = axis[0] * right[0] + axis[1] * right[1] + axis[2] * right[2];
-                let projected_y = axis[0] * up[0] + axis[1] * up[1] + axis[2] * up[2];
-                let screen_axis = egui::vec2(projected_x, -projected_y) * 27.0;
-                let positive_tip = center + screen_axis;
-                let negative_tip = center - screen_axis;
-                painter.line_segment(
-                    [center, positive_tip],
-                    egui::Stroke::new(2.2, positive_color),
-                );
-                painter.line_segment(
-                    [center, negative_tip],
-                    egui::Stroke::new(1.7, negative_color),
-                );
-                painter.circle_filled(center, 3.0, egui::Color32::from_gray(220));
-
-                for (sign, tip, color, view) in [
-                    ("+", positive_tip, positive_color, positive_view),
-                    ("−", negative_tip, negative_color, negative_view),
-                ] {
-                    let hit_rect = egui::Rect::from_center_size(tip, egui::vec2(18.0, 18.0));
-                    let response = ui.interact(
-                        hit_rect,
-                        egui::Id::unique(("camera-axis", name, sign)),
-                        egui::Sense::click(),
-                    );
-                    painter.circle_filled(tip, if response.hovered() { 5.4 } else { 4.2 }, color);
-                    painter.circle_stroke(
-                        tip,
-                        if response.hovered() { 5.4 } else { 4.2 },
-                        egui::Stroke::new(1.0, egui::Color32::from_gray(235)),
-                    );
-                    if response.clicked() {
-                        selected = Some(view);
-                    }
-                }
-            }
-        });
-    selected
-}
-
-fn install_japanese_font(ctx: &egui::Context) {
-    let mut installed = 0;
-    for (path, index) in system_japanese_fonts() {
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = index;
-        let font_name = format!("system-japanese-{installed}");
-        ctx.add_font(egui::FontInsert::new(
-            &font_name,
-            data,
-            vec![
-                egui::InsertFontFamily {
-                    family: egui::FontFamily::Proportional,
-                    priority: egui::FontPriority::Lowest,
-                },
-                egui::InsertFontFamily {
-                    family: egui::FontFamily::Monospace,
-                    priority: egui::FontPriority::Lowest,
-                },
-            ],
-        ));
-        eprintln!("日本語フォントを読み込みました: {}", path.display());
-        installed += 1;
-    }
-    if installed == 0 {
-        eprintln!("日本語フォントが見つかりません。ログ表示に豆腐が出る場合があります。");
-    }
-}
-
-fn create_glyph_atlas(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-) -> (wgpu::Texture, wgpu::TextureView, wgpu::Sampler) {
-    let atlas = rasterize_glyph_atlas();
-    if let Err(error) = export_glyph_atlas_png(&atlas) {
-        eprintln!("グリフテクスチャのPNG出力に失敗しました: {error}");
-    }
-
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("coordinate glyph atlas"),
-        size: wgpu::Extent3d {
-            width: GLYPH_ATLAS_WIDTH,
-            height: GLYPH_CELL_HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &atlas,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(GLYPH_ATLAS_WIDTH),
-            rows_per_image: Some(GLYPH_CELL_HEIGHT),
-        },
-        wgpu::Extent3d {
-            width: GLYPH_ATLAS_WIDTH,
-            height: GLYPH_CELL_HEIGHT,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("coordinate glyph sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
-    (texture, view, sampler)
-}
-
-fn rasterize_glyph_atlas() -> Vec<u8> {
-    use ab_glyph::{Font, FontRef, ScaleFont, point};
-
-    let candidates = system_japanese_fonts();
-    let mut atlas = vec![0_u8; (GLYPH_ATLAS_WIDTH * GLYPH_CELL_HEIGHT) as usize];
-    let mut font_loaded = false;
-    for (path, index) in candidates {
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let Ok(font) = FontRef::try_from_slice_and_index(&bytes, index) else {
-            continue;
-        };
-        let scaled = font.as_scaled(GLYPH_FONT_SIZE);
-        for (glyph_index, character) in "0123456789-".chars().enumerate() {
-            let glyph_id = font.glyph_id(character);
-            if glyph_id.0 == 0 {
-                continue;
-            }
-            let glyph = glyph_id.with_scale_and_position(GLYPH_FONT_SIZE, point(0.0, 0.0));
-            if let Some(outlined) = scaled.outline_glyph(glyph) {
-                let bounds = outlined.px_bounds();
-                let glyph_width = bounds.width().ceil() as u32;
-                let glyph_height = bounds.height().ceil() as u32;
-                let left = GLYPH_CELL_WIDTH.saturating_sub(glyph_width) / 2;
-                let top = GLYPH_CELL_HEIGHT.saturating_sub(glyph_height) / 2;
-                outlined.draw(|x, y, coverage| {
-                    let atlas_x = glyph_index as u32 * GLYPH_CELL_WIDTH + left + x;
-                    let atlas_y = top + y;
-                    if atlas_x < (glyph_index as u32 + 1) * GLYPH_CELL_WIDTH
-                        && atlas_y < GLYPH_CELL_HEIGHT
-                    {
-                        let index = (atlas_y * GLYPH_ATLAS_WIDTH + atlas_x) as usize;
-                        atlas[index] = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    }
-                });
-            }
-        }
-        eprintln!("座標ラベル用フォントを読み込みました: {}", path.display());
-        font_loaded = true;
-        break;
-    }
-    if !font_loaded {
-        eprintln!("座標ラベル用フォントが見つからず、組み込みの数字を使用します");
-        rasterize_builtin_glyphs(&mut atlas);
-    }
-    atlas
-}
-
-fn export_glyph_atlas_png(atlas: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let file = fs::File::create("glyph_atlas.png")?;
-    let mut encoder = png::Encoder::new(file, GLYPH_ATLAS_WIDTH, GLYPH_CELL_HEIGHT);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(atlas)?;
-    eprintln!("グリフテクスチャをglyph_atlas.pngへ出力しました");
-    Ok(())
-}
-
-fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
-    const DIGITS: [[u8; 7]; 11] = [
-        [14, 17, 19, 21, 25, 17, 14],
-        [4, 12, 4, 4, 4, 4, 14],
-        [14, 17, 1, 2, 4, 8, 31],
-        [30, 1, 1, 14, 1, 1, 30],
-        [2, 6, 10, 18, 31, 2, 2],
-        [31, 16, 16, 30, 1, 1, 30],
-        [14, 16, 16, 30, 17, 17, 14],
-        [31, 1, 2, 4, 8, 8, 8],
-        [14, 17, 17, 14, 17, 17, 14],
-        [14, 17, 17, 15, 1, 1, 14],
-        [0, 0, 0, 14, 0, 0, 0],
-    ];
-    for (glyph, rows) in DIGITS.iter().enumerate() {
-        for (y, bits) in rows.iter().enumerate() {
-            for x in 0..5 {
-                if bits & (1 << (4 - x)) != 0 {
-                    let px = glyph as u32 * GLYPH_CELL_WIDTH + x + 4;
-                    let py = y as u32 + 10;
-                    atlas[(py * GLYPH_ATLAS_WIDTH + px) as usize] = 255;
-                }
-            }
-        }
-    }
-}
-
-fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
-    let mut fonts = Vec::new();
-    if let Some(path) = std::env::var_os("SDF_JAPANESE_FONT") {
-        fonts.push((PathBuf::from(path), 0));
-    }
-
-    #[cfg(target_os = "linux")]
-    for pattern in ["monospace:lang=ja", "sans-serif:lang=ja"] {
-        if let Ok(output) = Command::new("fc-match")
-            .args(["-s", "-f", "%{index}\\n%{file}\\n", pattern])
-            .output()
-        {
-            let lines = String::from_utf8_lossy(&output.stdout);
-            let mut lines = lines.lines();
-            for _ in 0..2 {
-                let (Some(index), Some(path)) = (lines.next(), lines.next()) else {
-                    break;
-                };
-                let index = index.parse().unwrap_or(0);
-                let path = PathBuf::from(path);
-                if path.is_file() && !fonts.iter().any(|(candidate, _)| candidate == &path) {
-                    fonts.push((path, index));
-                }
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    for path in [
-        "/System/Library/Fonts/SFMono-Regular.otf",
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    ] {
-        fonts.push((PathBuf::from(path), 0));
-    }
-
-    #[cfg(target_os = "windows")]
-    if let Some(windows_dir) = std::env::var_os("WINDIR") {
-        for name in ["msgothic.ttc", "YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc"] {
-            fonts.push((PathBuf::from(&windows_dir).join("Fonts").join(name), 0));
-        }
-    }
-
-    fonts
-}
-
-fn create_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-    source: &str,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("SDF scene shader"),
-        source: wgpu::ShaderSource::Wgsl(source.to_owned().into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("SDF fullscreen pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-fn camera_bytes(
-    width: u32,
-    height: u32,
-    camera: Camera,
-    show_guides: bool,
-    animation_time: f32,
-) -> [u8; 96] {
-    // The WGSL uniform is six vec4<f32> values, serialized explicitly.
-    let safe_height = height.max(1) as f32;
-    let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
-    let view_scale = if camera.orthographic {
-        camera.ortho_half_height
-    } else {
-        camera.distance
-    };
-    let world_per_pixel = if camera.orthographic {
-        2.0 * view_scale / safe_height
-    } else {
-        2.0 * view_scale / (focal_scale * safe_height)
-    };
-    let target_spacing = (world_per_pixel * 64.0).max(1.0);
-    let (grid_spacing, next_grid_spacing, grid_blend) = grid_scale_pair(target_spacing);
-    let (label_spacing, next_label_spacing, label_blend) = label_scale_pair(target_spacing);
-    let grid_fog_range = (view_scale * 2.5).max(grid_spacing * 8.0);
-    let values = [
-        width as f32,
-        height as f32,
-        camera.yaw,
-        camera.pitch,
-        camera.distance,
-        focal_scale,
-        if camera.orthographic { 1.0 } else { 0.0 },
-        camera.morph,
-        grid_spacing,
-        grid_fog_range,
-        label_spacing,
-        grid_blend,
-        label_blend,
-        next_grid_spacing,
-        next_label_spacing,
-        if show_guides { 1.0 } else { 0.0 },
-        camera.target[0],
-        camera.target[1],
-        camera.target[2],
-        camera.ortho_half_height,
-        animation_time,
-        0.0,
-        0.0,
-        0.0,
-    ];
-    let mut bytes = [0; 96];
-    for (i, value) in values.iter().enumerate() {
-        bytes[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
-    }
-    bytes
-}
-
-fn grid_scale_pair(target_spacing: f32) -> (f32, f32, f32) {
-    let safe_target = target_spacing.max(1.0);
-    let decade = 10.0_f32.powf(safe_target.log10().floor());
-    let ratio = safe_target / decade;
-    (decade, decade * 10.0, smoothstep(1.4, 4.0, ratio))
-}
-
-fn label_scale_pair(target_spacing: f32) -> (f32, f32, f32) {
-    let safe_target = target_spacing.max(1.0);
-    let decade = 10.0_f32.powf(safe_target.log10().floor());
-    let ratio = safe_target / decade;
-    if ratio < 2.0 {
-        (decade, decade * 2.0, smoothstep(1.2, 1.8, ratio))
-    } else {
-        (decade * 2.0, decade * 10.0, smoothstep(2.6, 4.0, ratio))
-    }
-}
-
-fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
-    let t = ((value - start) / (end - start)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn fit_distance_for_cube(
-    camera: Camera,
-    viewport_width: u32,
-    viewport_height: u32,
-    side_mm: f32,
-    fill: f32,
-) -> f32 {
-    let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = camera.pitch.sin_cos();
-    let right = [cos_yaw, 0.0, -sin_yaw];
-    let forward = [-sin_yaw * cos_pitch, -sin_pitch, -cos_yaw * cos_pitch];
-    let up = [
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0],
-    ];
-    let projected_extent = |axis: [f32; 3]| side_mm * axis.into_iter().map(f32::abs).sum::<f32>();
-    let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
-    let aspect = viewport_width as f32 / viewport_height.max(1) as f32;
-    let vertical_distance = projected_extent(up) * focal_scale / (2.0 * fill);
-    let horizontal_distance = projected_extent(right) * focal_scale / (2.0 * aspect * fill);
-    vertical_distance.max(horizontal_distance)
-}
-
-fn scene_shader_source(from: &str, to: &str) -> String {
-    let rename = |functions: &str, suffix: &str| {
-        functions
-            .replace("fn scene_sdf(", &format!("fn scene_sdf_{suffix}("))
-            .replace(
-                "fn scene_material(",
-                &format!("fn scene_material_{suffix}("),
-            )
-    };
-    let functions = format!(
-        "{}\n{}\n\
-         fn scene_sdf(p: vec3<f32>) -> f32 {{\n\
-             let blend = pow(viewport.camera.w, 0.3);\n\
-             return mix(scene_sdf_from(p), scene_sdf_to(p), blend);\n\
-         }}\n\
-         fn scene_material(p: vec3<f32>) -> vec4<f32> {{\n\
-             let blend = pow(viewport.camera.w, 0.3);\n\
-             return mix(scene_material_from(p), scene_material_to(p), blend);\n\
-         }}",
-        rename(from, "from"),
-        rename(to, "to")
-    );
-    include_str!("sdf.wgsl").replace("// SCENE_SDF_FUNCTION", &functions)
-}
-
 fn active_scene_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("SDF_SCENE") {
-        return PathBuf::from(path);
-    }
-    let rhai_path = PathBuf::from("scene.rhai");
-    if rhai_path.is_file() {
-        rhai_path
-    } else {
-        PathBuf::from("scene.sdf")
-    }
+    std::env::var_os("SDF_SCENE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("scene.rhai"))
 }
 
-fn compile_scene_source(path: &std::path::Path, source: &str) -> Result<String, String> {
-    if path.extension().and_then(|extension| extension.to_str()) == Some("rhai") {
-        rhai_scene::compile(source)
-    } else {
-        Ok(source.to_owned())
-    }
+fn load_scene() -> scene::Scene {
+    let source = fs::read_to_string(active_scene_path()).expect("read scene");
+    rhai_scene::compile(&source).expect("compile scene")
 }
 
 #[derive(Default)]
@@ -1364,9 +796,7 @@ impl ApplicationHandler for App {
         }
         let window = Arc::new(
             event_loop
-                .create_window(
-                    Window::default_attributes().with_title("Trifolae"),
-                )
+                .create_window(Window::default_attributes().with_title("Trifolae"))
                 .expect("create window"),
         );
         self.state = Some(pollster::block_on(State::new(window)));
@@ -1698,19 +1128,16 @@ fn main() {
         .first()
         .is_some_and(|arg| arg == "--export-glyph-atlas")
     {
-        let atlas = rasterize_glyph_atlas();
-        if let Err(error) = export_glyph_atlas_png(&atlas) {
+        let atlas = wgpu_util::rasterize_glyph_atlas();
+        if let Err(error) = wgpu_util::export_glyph_atlas_png(&atlas) {
             eprintln!("glyph atlas export failed: {error}");
             std::process::exit(1);
         }
         return;
     }
     if args.first().is_some_and(|arg| arg == "--validate-shader") {
-        let path = active_scene_path();
-        let source = fs::read_to_string(&path).expect("read scene");
-        let source = compile_scene_source(&path, &source).expect("compile scene");
-        let functions = sexpr::compile(&source).expect("parse scene");
-        let wgsl = scene_shader_source(&functions, &functions);
+        let functions = load_scene().wgsl();
+        let wgsl = shader::compose(&functions, &functions).expect("compose WESL shader");
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .expect("no GPU adapter available for shader validation");
@@ -1732,17 +1159,14 @@ fn main() {
         return;
     }
     if args.first().is_some_and(|arg| arg == "--export") {
-        let resolution = args
+        let cell_size_mm = args
             .get(1)
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(64);
-        let path = active_scene_path();
-        let input = fs::read_to_string(&path).expect("read scene");
-        let source = compile_scene_source(&path, &input).expect("compile scene");
-        let scene = sexpr::parse(&source).expect("parse scene.sdf");
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(mesh::DEFAULT_CELL_SIZE_MM);
+        let scene = load_scene();
         match mesh::export_obj_and_stl(
             &scene,
-            resolution,
+            cell_size_mm,
             std::path::Path::new("scene.obj"),
             std::path::Path::new("scene.stl"),
         ) {

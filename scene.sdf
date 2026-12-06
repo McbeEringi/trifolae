@@ -1,7 +1,0 @@
-(smooth-union 50
-  (sphere (-50 0 0) 50
-    (color 0.20 0.62 0.98)
-    (opacity .1))
-  (box (50 0 0) (50 50 50)
-    (color 0.96 0.38 0.16)
-    (opacity 0.8)))

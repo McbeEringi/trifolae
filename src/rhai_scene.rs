@@ -1,119 +1,204 @@
-use rhai::{Array, Dynamic, Engine, ImmutableString};
+use rhai::{Array, Dynamic, Engine, EvalAltResult};
 
-/// Rhai helpers build the extended S-expression representation consumed by the
-/// existing CPU distance evaluator and WGSL generator.
-pub fn compile(source: &str) -> Result<String, String> {
+use crate::scene::{Scene, Shape};
+
+type EvalResult<T> = Result<T, Box<EvalAltResult>>;
+
+pub fn compile(source: &str) -> Result<Scene, String> {
     let mut engine = Engine::new();
-    engine.register_fn("sphere", |radius: f64| {
-        format!("(sphere (0 0 0) {})", number(radius))
+    engine.register_type_with_name::<Shape>("Shape");
+    engine.register_fn("sphere", |radius: Dynamic| -> EvalResult<Shape> {
+        Ok(Shape::Sphere {
+            center: [0.0; 3],
+            radius: positive(number(&radius)?)?,
+            material: Default::default(),
+        })
     });
-    engine.register_fn("cube", |size: Array| {
-        let [x, y, z] = vector(&size);
-        format!(
-            "(box (0 0 0) ({} {} {}))",
-            number(x * 0.5),
-            number(y * 0.5),
-            number(z * 0.5)
-        )
+    engine.register_fn("cube", |size: Array| -> EvalResult<Shape> {
+        let [x, y, z] = vector(&size)?;
+        Ok(Shape::Box {
+            center: [0.0; 3],
+            half_size: [positive(x)? * 0.5, positive(y)? * 0.5, positive(z)? * 0.5],
+            material: Default::default(),
+        })
     });
-    engine.register_fn("cylinder", |height: f64, radius: f64| {
-        format!("(cylinder (0 0 0) {} {})", number(radius), number(height))
+    engine.register_fn(
+        "cylinder",
+        |height: Dynamic, radius: Dynamic| -> EvalResult<Shape> {
+            Ok(Shape::Cylinder {
+                center: [0.0; 3],
+                radius: positive(number(&radius)?)?,
+                height: positive(number(&height)?)?,
+                material: Default::default(),
+            })
+        },
+    );
+    engine.register_fn(
+        "translate",
+        |shape: Shape, offset: Array| -> EvalResult<Shape> {
+            Ok(Shape::Translate {
+                offset: vector(&offset)?,
+                shape: Box::new(shape),
+            })
+        },
+    );
+    engine.register_fn("scale", |shape: Shape, scale: Array| -> EvalResult<Shape> {
+        let factor = vector(&scale)?;
+        if factor.iter().any(|value| value.abs() <= f32::EPSILON) {
+            return Err("scaleの各値は0以外にしてください".into());
+        }
+        Ok(Shape::Scale {
+            factor,
+            shape: Box::new(shape),
+        })
     });
+    engine.register_fn(
+        "rotate",
+        |shape: Shape, rotation: Array| -> EvalResult<Shape> {
+            Ok(Shape::Rotate {
+                degrees: vector(&rotation)?,
+                shape: Box::new(shape),
+            })
+        },
+    );
+    engine.register_fn(
+        "offset",
+        |shape: Shape, amount: Dynamic| -> EvalResult<Shape> {
+            Ok(Shape::Offset {
+                amount: number(&amount)?,
+                shape: Box::new(shape),
+            })
+        },
+    );
+    engine.register_fn(
+        "color",
+        |shape: Shape, values: Array| -> EvalResult<Shape> {
+            let [r, g, b] = values.as_slice() else {
+                return Err("colorには正規化RGBの配列 [r, g, b] を指定してください".into());
+            };
+            Ok(Shape::MaterialColor {
+                color: [unit(r)?, unit(g)?, unit(b)?],
+                shape: Box::new(shape),
+            })
+        },
+    );
+    engine.register_fn("rgb", |hex: String| -> EvalResult<Array> {
+        let color = parse_hex_rgb(&hex).map_err(Box::<EvalAltResult>::from)?;
+        Ok(color
+            .into_iter()
+            .map(|channel| Dynamic::from_float(channel as f64))
+            .collect())
+    });
+    engine.register_fn(
+        "opacity",
+        |shape: Shape, alpha: Dynamic| -> EvalResult<Shape> {
+            Ok(Shape::MaterialOpacity {
+                opacity: unit(&alpha)?,
+                shape: Box::new(shape),
+            })
+        },
+    );
 
-    engine.register_fn("translate", |shape: ImmutableString, offset: Array| {
-        let [x, y, z] = vector(&offset);
-        wrap(
-            &format!("translate ({} {} {})", number(x), number(y), number(z)),
-            &shape,
-        )
+    let union = |k, shapes| Shape::SmoothUnion { k, shapes };
+    register_csg(&mut engine, "union", union);
+    register_csg(&mut engine, "smooth_union", union);
+    register_csg(&mut engine, "difference", |k, shapes| {
+        Shape::SmoothDifference { k, shapes }
     });
-    engine.register_fn("scale", |shape: ImmutableString, scale: Array| {
-        let [x, y, z] = vector(&scale);
-        wrap(
-            &format!("scale ({} {} {})", number(x), number(y), number(z)),
-            &shape,
-        )
+    register_csg(&mut engine, "intersection", |k, shapes| {
+        Shape::SmoothIntersection { k, shapes }
     });
-    engine.register_fn("rotate", |shape: ImmutableString, rotation: Array| {
-        let [x, y, z] = vector(&rotation);
-        wrap(
-            &format!("rotate ({} {} {})", number(x), number(y), number(z)),
-            &shape,
-        )
+    engine.register_fn("hull", |items: Array| -> EvalResult<Shape> {
+        Ok(Shape::hull(shapes(items)?))
     });
-    engine.register_fn("offset", |shape: ImmutableString, amount: f64| {
-        wrap(&format!("offset {}", number(amount)), &shape)
-    });
-    engine.register_fn("color", |shape: ImmutableString, r: f64, g: f64, b: f64| {
-        wrap(
-            &format!("material-color ({} {} {})", number(r), number(g), number(b)),
-            &shape,
-        )
-    });
-    engine.register_fn("opacity", |shape: ImmutableString, alpha: f64| {
-        wrap(&format!("material-opacity {}", number(alpha)), &shape)
-    });
-
-    register_smooth_csg(&mut engine, "union", "union");
-    register_smooth_csg(&mut engine, "smooth_union", "union");
-    register_smooth_csg(&mut engine, "difference", "difference");
-    register_smooth_csg(&mut engine, "intersection", "intersection");
-    engine.register_fn("hull", |shapes: Array| operation("hull", None, shapes));
-    engine.register_fn("minkowski", |shapes: Array| {
-        operation("minkowski", None, shapes)
+    engine.register_fn("minkowski", |items: Array| -> EvalResult<Shape> {
+        Ok(Shape::minkowski(shapes(items)?))
     });
 
     engine
-        .eval::<ImmutableString>(source)
-        .map(|shape| shape.to_string())
+        .eval::<Shape>(source)
+        .map(Scene::new)
         .map_err(|error| format!("Rhai: {error}"))
 }
 
-fn register_smooth_csg(engine: &mut Engine, name: &'static str, op: &'static str) {
-    engine.register_fn(name, move |smoothness: f64, shapes: Array| {
-        operation(op, Some(smoothness), shapes)
-    });
+fn register_csg(engine: &mut Engine, name: &str, build: fn(f32, Vec<Shape>) -> Shape) {
+    engine.register_fn(
+        name,
+        move |smoothness: Dynamic, items: Array| -> EvalResult<Shape> {
+            Ok(build(positive(number(&smoothness)?)?, shapes(items)?))
+        },
+    );
 }
 
-fn operation(name: &str, smoothness: Option<f64>, shapes: Array) -> String {
-    let args = shapes
+fn shapes(items: Array) -> EvalResult<Vec<Shape>> {
+    if items.len() < 2 {
+        return Err("形状を2つ以上指定してください".into());
+    }
+    items
         .into_iter()
-        .map(|shape| {
-            shape
-                .try_cast::<ImmutableString>()
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "(invalid-shape)".to_owned())
+        .map(|item| {
+            item.try_cast::<Shape>()
+                .ok_or_else(|| "配列に形状を指定してください".into())
         })
-        .collect::<Vec<_>>()
-        .join(" ");
-    match smoothness {
-        Some(k) => format!("({name} {} {args})", number(k)),
-        None => format!("({name} {args})"),
-    }
+        .collect()
 }
 
-fn wrap(transform: &str, shape: &str) -> String {
-    format!("({transform} {shape})")
+fn vector(values: &Array) -> EvalResult<[f32; 3]> {
+    let [x, y, z] = values.as_slice() else {
+        return Err("座標にはx, y, zの3つの値が必要です".into());
+    };
+    Ok([number(x)?, number(y)?, number(z)?])
 }
 
-fn vector(values: &Array) -> [f64; 3] {
-    if values.len() != 3 {
-        return [f64::NAN; 3];
-    }
-    [
-        as_number(&values[0]),
-        as_number(&values[1]),
-        as_number(&values[2]),
-    ]
-}
-
-fn as_number(value: &Dynamic) -> f64 {
-    value
+fn number(value: &Dynamic) -> EvalResult<f32> {
+    let number = value
         .as_float()
         .or_else(|_| value.as_int().map(|integer| integer as f64))
-        .unwrap_or(f64::NAN)
+        .map_err(|_| Box::<EvalAltResult>::from("数値を指定してください"))? as f32;
+    if !number.is_finite() {
+        return Err("数値は有限値にしてください".into());
+    }
+    Ok(number)
 }
 
-fn number(value: f64) -> String {
-    value.to_string()
+fn positive(value: f32) -> EvalResult<f32> {
+    if value <= 0.0 {
+        return Err("値は0より大きくしてください".into());
+    }
+    Ok(value)
+}
+
+fn unit(value: &Dynamic) -> EvalResult<f32> {
+    let value = number(value)?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err("色と不透明度は0〜1にしてください".into());
+    }
+    Ok(value)
+}
+
+fn parse_hex_rgb(hex: &str) -> Result<[f32; 3], &'static str> {
+    let digits = hex.strip_prefix('#').unwrap_or(hex);
+    if !digits.is_ascii() {
+        return Err("不正な16進カラーコードです");
+    }
+    let channels = match digits.len() {
+        3 => {
+            let mut channels = [0_u8; 3];
+            for (index, character) in digits.chars().enumerate() {
+                let nibble = character.to_digit(16).ok_or("不正な16進カラーコードです")? as u8;
+                channels[index] = nibble * 17;
+            }
+            channels
+        }
+        6 => {
+            let mut channels = [0_u8; 3];
+            for (index, channel) in channels.iter_mut().enumerate() {
+                *channel = u8::from_str_radix(&digits[index * 2..index * 2 + 2], 16)
+                    .map_err(|_| "不正な16進カラーコードです")?;
+            }
+            channels
+        }
+        _ => return Err("カラーコードは #RGB または #RRGGBB 形式にしてください"),
+    };
+    Ok(channels.map(|channel| channel as f32 / 255.0))
 }

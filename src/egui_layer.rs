@@ -1,0 +1,203 @@
+use std::{collections::VecDeque, fs};
+
+use crate::{Camera, CameraView, PanelActions, wgpu_util};
+
+pub(crate) fn show_log_panel(
+    ui: &mut egui::Ui,
+    fps: f32,
+    fps_limit: u32,
+    logs: &VecDeque<String>,
+    camera: Camera,
+    show_guides: bool,
+) -> (f32, PanelActions) {
+    let mut actions = PanelActions::default();
+    let mut fov_degrees = camera.fov_degrees;
+    let mut guides = show_guides;
+    let mut orthographic = camera.orthographic;
+    let mut fps_limit = fps_limit as i32;
+    let panel = egui::Panel::bottom("log_panel")
+        .resizable(true)
+        .default_size(132.0)
+        .size_range(76.0..=320.0)
+        .frame(
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(15, 19, 28))
+                .inner_margin(egui::Margin::same(8)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("ログ");
+                ui.separator();
+                ui.label(format!("wgpu FPS {:.0}", fps));
+                ui.separator();
+                let fps_slider = ui.add_sized(
+                    [190.0, ui.spacing().interact_size.y],
+                    egui::Slider::new(&mut fps_limit, 0..=120)
+                        .step_by(5.0)
+                        .custom_formatter(|value, _| {
+                            if value == 0.0 {
+                                "制限なし".to_owned()
+                            } else {
+                                format!("{value:.0} FPS")
+                            }
+                        })
+                        .text("FPS上限"),
+                );
+                if fps_slider.changed() {
+                    actions.fps_limit = Some(fps_limit as u32);
+                }
+                ui.separator();
+                actions.reset_camera = ui.button("カメラリセット").clicked();
+                let slider = ui
+                    .add_enabled_ui(!orthographic, |ui| {
+                        ui.add_sized(
+                            [220.0, ui.spacing().interact_size.y],
+                            egui::Slider::new(&mut fov_degrees, 1.0..=120.0)
+                                .text("視野角")
+                                .max_decimals(1),
+                        )
+                    })
+                    .inner;
+                if slider.changed() {
+                    actions.fov_degrees = Some(fov_degrees);
+                }
+                if ui.checkbox(&mut orthographic, "正投影").changed() {
+                    actions.orthographic = Some(orthographic);
+                }
+                if ui.checkbox(&mut guides, "グリッド・軸").changed() {
+                    actions.show_guides = Some(guides);
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for message in logs {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(message)
+                                    .monospace()
+                                    .color(egui::Color32::from_rgb(205, 215, 230)),
+                            )
+                            .selectable(true),
+                        );
+                    }
+                });
+        });
+    (panel.response.rect.top(), actions)
+}
+
+pub(crate) fn show_camera_indicator(
+    ctx: &egui::Context,
+    viewport_bottom: f32,
+    camera: Camera,
+) -> Option<CameraView> {
+    let area_size = egui::vec2(116.0, 116.0);
+    let position = egui::pos2(12.0, (viewport_bottom - area_size.y - 12.0).max(0.0));
+    let (right, up) = camera.screen_axes();
+    let axes = [
+        (
+            "X",
+            [1.0, 0.0, 0.0],
+            egui::Color32::from_rgb(255, 62, 54),
+            egui::Color32::from_rgb(116, 47, 48),
+            CameraView::PositiveX,
+            CameraView::NegativeX,
+        ),
+        (
+            "Y",
+            [0.0, 1.0, 0.0],
+            egui::Color32::from_rgb(72, 235, 104),
+            egui::Color32::from_rgb(48, 113, 67),
+            CameraView::PositiveY,
+            CameraView::NegativeY,
+        ),
+        (
+            "Z",
+            [0.0, 0.0, 1.0],
+            egui::Color32::from_rgb(70, 153, 255),
+            egui::Color32::from_rgb(45, 79, 127),
+            CameraView::PositiveZ,
+            CameraView::NegativeZ,
+        ),
+    ];
+    let mut selected = None;
+    egui::Area::new(egui::Id::unique("camera_indicator"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(position)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(area_size, egui::Sense::hover());
+            let painter = ui.painter().with_clip_rect(rect);
+            let center = rect.center();
+            for (name, axis, positive_color, negative_color, positive_view, negative_view) in axes {
+                let projected_x = axis[0] * right[0] + axis[1] * right[1] + axis[2] * right[2];
+                let projected_y = axis[0] * up[0] + axis[1] * up[1] + axis[2] * up[2];
+                let screen_axis = egui::vec2(projected_x, -projected_y) * 27.0;
+                let positive_tip = center + screen_axis;
+                let negative_tip = center - screen_axis;
+                painter.line_segment(
+                    [center, positive_tip],
+                    egui::Stroke::new(2.2, positive_color),
+                );
+                painter.line_segment(
+                    [center, negative_tip],
+                    egui::Stroke::new(1.7, negative_color),
+                );
+                painter.circle_filled(center, 3.0, egui::Color32::from_gray(220));
+
+                for (sign, tip, color, view) in [
+                    ("+", positive_tip, positive_color, positive_view),
+                    ("−", negative_tip, negative_color, negative_view),
+                ] {
+                    let hit_rect = egui::Rect::from_center_size(tip, egui::vec2(18.0, 18.0));
+                    let response = ui.interact(
+                        hit_rect,
+                        egui::Id::unique(("camera-axis", name, sign)),
+                        egui::Sense::click(),
+                    );
+                    painter.circle_filled(tip, if response.hovered() { 5.4 } else { 4.2 }, color);
+                    painter.circle_stroke(
+                        tip,
+                        if response.hovered() { 5.4 } else { 4.2 },
+                        egui::Stroke::new(1.0, egui::Color32::from_gray(235)),
+                    );
+                    if response.clicked() {
+                        selected = Some(view);
+                    }
+                }
+            }
+        });
+    selected
+}
+
+pub(crate) fn install_japanese_font(ctx: &egui::Context) {
+    let mut installed = 0;
+    for (path, index) in wgpu_util::system_japanese_fonts() {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = index;
+        let font_name = format!("system-japanese-{installed}");
+        ctx.add_font(egui::FontInsert::new(
+            &font_name,
+            data,
+            vec![
+                egui::InsertFontFamily {
+                    family: egui::FontFamily::Proportional,
+                    priority: egui::FontPriority::Lowest,
+                },
+                egui::InsertFontFamily {
+                    family: egui::FontFamily::Monospace,
+                    priority: egui::FontPriority::Lowest,
+                },
+            ],
+        ));
+        eprintln!("日本語フォントを読み込みました: {}", path.display());
+        installed += 1;
+    }
+    if installed == 0 {
+        eprintln!("日本語フォントが見つかりません。ログ表示に豆腐が出る場合があります。");
+    }
+}
