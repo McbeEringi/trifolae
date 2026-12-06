@@ -5,11 +5,17 @@ import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_
 
 fn scene_sdf(p: vec3<f32>) -> f32 {
     let blend = pow(viewport.camera.w, 0.3);
+    // WGSL evaluates both arguments to mix, so branch after morphing to skip
+    // the previous scene's potentially expensive SDF entirely.
+    if blend >= 1.0 { return scene_sdf_to(p); }
+    if blend <= 0.0 { return scene_sdf_from(p); }
     return mix(scene_sdf_from(p), scene_sdf_to(p), blend);
 }
 
 fn scene_material(p: vec3<f32>) -> vec4<f32> {
     let blend = pow(viewport.camera.w, 0.3);
+    if blend >= 1.0 { return scene_material_to(p); }
+    if blend <= 0.0 { return scene_material_from(p); }
     return mix(scene_material_from(p), scene_material_to(p), blend);
 }
 

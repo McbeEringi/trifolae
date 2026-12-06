@@ -13,7 +13,7 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
     resolver.add_module(
         "package::scene".parse().expect("valid WESL module path"),
         format!(
-            "import package::sdf_utils::{{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse}};\n{scene_module}"
+            "import package::sdf_utils::{{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, sd_circle2, sd_rect2, sd_pie2, sd_polygon2, sd_line2, sd_arc2, sd_round_box3, sd_round_cylinder_z, sd_capped_cone_z, sd_torus_arc_z, sd_line3, sd_extrude2, rotate_xyz_inverse, bend_point, bend_point2}};\n{scene_module}"
         )
         .into(),
     );

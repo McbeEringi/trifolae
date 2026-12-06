@@ -1,9 +1,11 @@
 public fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 { return min(a, b); }
     let h = max(k - abs(a - b), 0.0) / k;
     return min(a, b) - h * h * k * 0.25;
 }
 
 public fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 { return max(a, b); }
     return -smooth_min(-a, -b, k);
 }
 
@@ -21,6 +23,156 @@ public fn sd_cylinder_z(p: vec3<f32>, radius: f32, half_height: f32) -> f32 {
     return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
 }
 
+public fn sd_circle2(p: vec2<f32>, radius: f32) -> f32 {
+    return length(p) - radius;
+}
+
+public fn sd_rect2(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
+    let left_radius = select(radii.x, radii.w, p.y < 0.0);
+    let right_radius = select(radii.y, radii.z, p.y < 0.0);
+    let radius = select(left_radius, right_radius, p.x > 0.0);
+    let q = abs(p) - half_size + vec2<f32>(radius);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+}
+
+public fn sd_pie2(p_in: vec2<f32>, radius: f32, angle: f32) -> f32 {
+    if angle >= 6.283175 { return length(p_in) - radius; }
+    let p = vec2<f32>(abs(p_in.x), p_in.y);
+    let c = vec2<f32>(sin(angle * 0.5), cos(angle * 0.5));
+    let radial = length(p) - radius;
+    let projection = clamp(dot(p, c), 0.0, radius);
+    let side = c.y * p.x - c.x * p.y;
+    let side_sign = select(-1.0, 1.0, side >= 0.0);
+    return max(radial, length(p - c * projection) * side_sign);
+}
+
+public fn sd_polygon2(p: vec2<f32>, points: array<vec2<f32>, 32>, count: u32) -> f32 {
+    var min_distance_sq = 1.0e30;
+    var inside = false;
+    var j = count - 1u;
+    var i = 0u;
+    loop {
+        if i >= count { break; }
+        let a = points[j];
+        let b = points[i];
+        let edge = b - a;
+        let rel = p - a;
+        let t = clamp(dot(rel, edge) / max(dot(edge, edge), 1.0e-20), 0.0, 1.0);
+        let nearest = rel - edge * t;
+        min_distance_sq = min(min_distance_sq, dot(nearest, nearest));
+        if ((a.y > p.y) != (b.y > p.y)) && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside;
+        }
+        j = i;
+        i += 1u;
+    }
+    let d = sqrt(min_distance_sq);
+    return select(d, -d, inside);
+}
+
+fn sd_uneven_capsule(p: vec2<f32>, r1: f32, r2: f32, h: f32) -> f32 {
+    let b = (r1 - r2) / h;
+    let a = sqrt(max(1.0 - b * b, 0.0));
+    let k = -b * p.x + a * p.y;
+    if k < 0.0 { return length(p) - r1; }
+    if k > a * h { return length(p - vec2<f32>(0.0, h)) - r2; }
+    return a * p.x + b * p.y - r1;
+}
+
+public fn sd_line2(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, radii: vec2<f32>) -> f32 {
+    let ba = b - a;
+    let h = length(ba);
+    let pa = p - a;
+    if h <= 1.0e-8 || abs(radii.x - radii.y) >= h {
+        let t = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-20), 0.0, 1.0);
+        return length(pa - ba * t) - mix(radii.x, radii.y, t);
+    }
+    let along = dot(pa, ba) / h;
+    let across = abs(pa.x * ba.y - pa.y * ba.x) / h;
+    return sd_uneven_capsule(vec2<f32>(across, along), radii.x, radii.y, h);
+}
+
+public fn sd_arc2(p_in: vec2<f32>, radius: f32, angle: f32) -> f32 {
+    let p = vec2<f32>(abs(p_in.x), p_in.y);
+    if angle >= 6.283175 { return abs(length(p_in) - radius); }
+    let sc = vec2<f32>(sin(angle * 0.5), cos(angle * 0.5));
+    if sc.y * p.x > sc.x * p.y {
+        return length(p - sc * radius);
+    }
+    return abs(length(p) - radius);
+}
+
+public fn sd_round_box3(p: vec3<f32>, half_size: vec3<f32>, radius: f32) -> f32 {
+    let q = abs(p) - half_size + vec3<f32>(radius);
+    return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - radius;
+}
+
+public fn sd_round_cylinder_z(p: vec3<f32>, radius: f32, half_height: f32, rounding: f32) -> f32 {
+    let d = vec2<f32>(length(p.xy) - radius + rounding, abs(p.z) - half_height + rounding);
+    return min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - rounding;
+}
+
+public fn sd_capped_cone_z(p: vec3<f32>, r_bottom: f32, r_top: f32, half_height: f32) -> f32 {
+    let q = vec2<f32>(length(p.xy), p.z);
+    let k1 = vec2<f32>(r_top, half_height);
+    let k2 = vec2<f32>(r_bottom - r_top, 2.0 * half_height);
+    let ca = vec2<f32>(q.x - min(q.x, select(r_top, r_bottom, q.y < 0.0)), abs(q.y) - half_height);
+    let cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / max(dot(k2, k2), 1.0e-20), 0.0, 1.0);
+    let sign_value = select(1.0, -1.0, cb.x < 0.0 && ca.y < 0.0);
+    return sign_value * sqrt(min(dot(ca, ca), dot(cb, cb)));
+}
+
+public fn sd_torus_arc_z(p: vec3<f32>, radius: f32, angle: f32) -> f32 {
+    let d = sd_arc2(p.xy, radius, angle);
+    return length(vec2<f32>(d, p.z));
+}
+
+public fn sd_torus_knot(p: vec3<f32>, major: f32, minor: f32, winding: vec2<i32>) -> f32 {
+    let steps = clamp(32 * max(winding.x, winding.y), 128, 1024);
+    let inv_steps = 1.0 / f32(steps);
+    let dp = 6.283185307179586 * f32(winding.x) * inv_steps;
+    let dq = 6.283185307179586 * f32(winding.y) * inv_steps;
+    let rot_p = vec2<f32>(cos(dp), sin(dp));
+    let rot_q = vec2<f32>(cos(dq), sin(dq));
+    var phase_p = vec2<f32>(1.0, 0.0);
+    var phase_q = vec2<f32>(1.0, 0.0);
+    var previous = vec3<f32>(major + minor, 0.0, 0.0);
+    var min_distance_sq = 1.0e30;
+
+    for (var i = 0; i < steps; i += 1) {
+        phase_p = vec2<f32>(phase_p.x * rot_p.x - phase_p.y * rot_p.y, phase_p.y * rot_p.x + phase_p.x * rot_p.y);
+        phase_q = vec2<f32>(phase_q.x * rot_q.x - phase_q.y * rot_q.y, phase_q.y * rot_q.x + phase_q.x * rot_q.y);
+        let radius = major + minor * phase_q.x;
+        let next = vec3<f32>(radius * phase_p.x, radius * phase_p.y, minor * phase_q.y);
+        let ba = next - previous;
+        let pa = p - previous;
+        let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-20), 0.0, 1.0);
+        let delta = pa - ba * h;
+        min_distance_sq = min(min_distance_sq, dot(delta, delta));
+        previous = next;
+    }
+    return sqrt(min_distance_sq);
+}
+
+public fn sd_line3(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, radii: vec2<f32>) -> f32 {
+    let ba = b - a;
+    let h = length(ba);
+    let pa = p - a;
+    let h2 = dot(ba, ba);
+    if h <= 1.0e-8 || abs(radii.x - radii.y) >= h {
+        let t = clamp(dot(pa, ba) / max(h2, 1.0e-20), 0.0, 1.0);
+        return length(pa - ba * t) - mix(radii.x, radii.y, t);
+    }
+    let along = dot(pa, ba) / h;
+    let across = sqrt(max(dot(pa, pa) - along * along, 0.0));
+    return sd_uneven_capsule(vec2<f32>(across, along), radii.x, radii.y, h);
+}
+
+public fn sd_extrude2(distance: f32, z: f32, half_depth: f32) -> f32 {
+    let q = vec2<f32>(distance, abs(z) - half_depth);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+}
+
 public fn rotate_xyz_inverse(p: vec3<f32>, degrees: vec3<f32>) -> vec3<f32> {
     let r = degrees * 0.017453292519943295;
     let cz = cos(r.z);
@@ -32,4 +184,27 @@ public fn rotate_xyz_inverse(p: vec3<f32>, degrees: vec3<f32>) -> vec3<f32> {
     let cx = cos(r.x);
     let sx = sin(r.x);
     return vec3<f32>(y.x, cx * y.y + sx * y.z, -sx * y.y + cx * y.z);
+}
+
+public fn bend_point(p: vec3<f32>, amount: vec3<f32>) -> vec3<f32> {
+    var q = p;
+    var angle = amount.x * q.y;
+    var c = cos(angle);
+    var s = sin(angle);
+    q = vec3<f32>(q.x, c * q.y + s * q.z, -s * q.y + c * q.z);
+    angle = amount.y * q.x;
+    c = cos(angle);
+    s = sin(angle);
+    q = vec3<f32>(c * q.x + s * q.z, q.y, -s * q.x + c * q.z);
+    angle = amount.z * q.x;
+    c = cos(angle);
+    s = sin(angle);
+    return vec3<f32>(c * q.x + s * q.y, -s * q.x + c * q.y, q.z);
+}
+
+public fn bend_point2(p: vec2<f32>, amount: vec2<f32>) -> vec2<f32> {
+    let angle = dot(amount, p);
+    let c = cos(angle);
+    let s = sin(angle);
+    return vec2<f32>(c * p.x + s * p.y, -s * p.x + c * p.y);
 }

@@ -3,6 +3,7 @@ mod egui_layer;
 mod mesh;
 mod rhai_scene;
 mod scene;
+mod sdf_map;
 mod shader;
 mod wgpu_layer;
 mod wgpu_util;
@@ -397,6 +398,17 @@ impl State {
         }
     }
 
+    fn compact_morph_pipeline(&mut self) {
+        let shader_source = shader::compose(&self.current_functions, &self.current_functions)
+            .expect("compose settled scene shader");
+        self.pipeline = wgpu_layer::create_pipeline(
+            &self.device,
+            self.config.format,
+            &self.pipeline_layout,
+            &shader_source,
+        );
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -713,6 +725,9 @@ impl State {
             self.camera.morph = (now.duration_since(self.morph_started).as_secs_f32()
                 / self.morph_duration.as_secs_f32())
             .clamp(0.0, 1.0);
+        }
+        if morphing && self.camera.morph >= 1.0 {
+            self.compact_morph_pipeline();
         }
         if self.dragging || self.panning || dt <= 0.0 {
             if morphing {
