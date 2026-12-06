@@ -69,10 +69,11 @@ STEPは主に境界表現（B-rep）によるCAD形状交換形式で、SDFは�
 cargo run --release
 cargo run --release -- --export stl 0.3
 cargo run --release -- --export obj 0.3
+cargo run --release -- --capture capture.png 1280 720
 cargo run --release -- --validate-shader
 ```
 
-`--export [stl|obj] [セル一辺mm]`で形式を選ぶ。形式とセル一辺を省略した場合はbinary STL、0.3 mm。旧形式の`--export 0.3`もbinary STLとして扱う。GUIはパネルで形式を選び、論理キー`E`で出力する。
+`--capture [出力PNG] [幅] [高さ]`はwgpuのビューポートをヘッドレス描画し、シーン中心に合わせた既定カメラで保存する。`--export [stl|obj] [セル一辺mm]`で形式を選ぶ。形式とセル一辺を省略した場合はbinary STL、0.3 mm。旧形式の`--export 0.3`もbinary STLとして扱う。GUIはパネルで形式を選び、論理キー`E`で出力する。
 
 ## 主な実装箇所
 

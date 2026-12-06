@@ -1,3 +1,4 @@
+mod capture;
 mod egui_layer;
 mod mesh;
 mod rhai_scene;
@@ -1167,6 +1168,28 @@ fn main() {
                 std::process::exit(1);
             }
             None => println!("WGSL validation passed"),
+        }
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "--capture") {
+        let path = args
+            .get(1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("capture.png"));
+        let (width, height) = match capture::parse_dimensions(&args[1..]) {
+            Ok(dimensions) => dimensions,
+            Err(error) => {
+                eprintln!("invalid capture dimensions: {error}");
+                std::process::exit(1);
+            }
+        };
+        let scene = load_scene();
+        match pollster::block_on(capture::capture_scene(&scene, &path, width, height)) {
+            Ok(()) => println!("{} ({width}x{height})", path.display()),
+            Err(error) => {
+                eprintln!("capture failed: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
