@@ -22,8 +22,8 @@
 | `Mat4` | 4×4変換行列 |
 | `Sdf2` | XY平面上の2D形状 |
 | `Sdf3` | 3D形状 |
-| `Bounds2` | 2D軸平行境界ボックス 実態は`Vec2` |
-| `Bounds3` | 3D軸平行境界ボックス 実態は`Vec3` |
+| `Bounds2` | 2D軸平行境界ボックス 実態は`#{origin<Vec2>,size<Vec2>}` |
+| `Bounds3` | 3D軸平行境界ボックス 実態は`#{origin<Vec3>,size<Vec3>}` |
 | `Color` | 正規化RGBA色 実態は`Vec4` 範囲外はclamp |
 | `HexColor` | `#GG`(グレースケール), `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`形式の色 |
 
@@ -44,10 +44,10 @@
 
 ### no-volume
 | 関数 | 説明 |
-| `line(a<Vec2>, b<Vec2>, r?<Num\|Vec2>=0)` | 線分ab rはそれぞれの座標での径 |
+| `line(a?<Vec2>=[0,0], b<Vec2>, r?<Num\|Num[2]>=0)` | 線分ab rはそれぞれの座標での径 |
 | `arc(r<Num>, angle<Num>)` | 円弧 |
-| `quad2d(a<Vec2>, b<Vec2>, c<Vec2>)` | 二次ベジェ曲線 |
-<!-- | `cubic2d(a<Vec2>, b<Vec2>, c<Vec2>, c<Vec2>)` | 三次ベジェ曲線 | -->
+| `quad(a<Vec2>, b<Vec2>, c<Vec2>)` | 二次ベジェ曲線 |
+<!-- | `cubic(a<Vec2>, b<Vec2>, c<Vec2>, c<Vec2>)` | 三次ベジェ曲線 | -->
 
 ## 3Dプリミティブ
 
@@ -64,8 +64,10 @@
 ### no-volume
 | 関数 | 説明 |
 |---|---|
-| `ray(a<Vec2>, b<Vec2>)` | 線分 |
+| `line(a?<Vec3>=[0,0,0], b<Vec3>, r?<Num\|Num[2]>=0)` | 線分ab rはそれぞれの座標での径 |
 | `torus(r, angle?<Num>=2*PI())` | トーラス |
+| `quad(a<Vec3>, b<Vec3>, c<Vec3>)` | 二次ベジェ曲線 |
+| `cubic(a<Vec3>, b<Vec3>, c<Vec3>, c<Vec3>)` | 三次ベジェ曲線 |
 
 ## 形状メソッド
 
@@ -78,6 +80,7 @@
 | `.translate(pos<VecN>)` | 形状を移動 `.move()` |
 | `.rotate(angle<Num>)` | Z軸で回転（rad） |
 | `.scale(value<Num\|VecN>)` | 一様または軸別に拡大・縮小 |
+| `.bend(value<Num>)` | 撓み |
 | `.displace(fn \|d:<Num>,p:<VecN>\| -> d2<Num>)` | 座標依存の値で表面を変位 |
 | `.offset(value<Num>)` | 表面を膨張・収縮 |
 | `.shell(thickness<Num>)` | 指定厚の殻を作成 |
