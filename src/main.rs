@@ -1141,27 +1141,32 @@ impl ApplicationHandler<UserEvent> for App {
                             state.orbit_input_distance = 0.0;
                             state.orbit_velocity = [0.0; 2];
                         }
-                        #[cfg(target_os = "macos")]
-                        let (dx, dy) = {
-                            // winit converts NSEvent's logical scroll deltas to physical pixels.
-                            let scale = state.window.scale_factor() as f32;
-                            (position.x as f32 / scale, position.y as f32 / scale)
-                        };
-                        #[cfg(not(target_os = "macos"))]
-                        let now = Instant::now();
-                        #[cfg(not(target_os = "macos"))]
-                        let elapsed = state
-                            .last_orbit_input
-                            .map(|last| now.duration_since(last).as_secs_f32().clamp(0.01, 0.1))
-                            .unwrap_or(0.05);
-                        #[cfg(not(target_os = "macos"))]
-                        let (dx, dy) = (position.x as f32, position.y as f32);
-                        if dx.hypot(dy) >= 0.5 {
+                        (|| {
                             #[cfg(target_os = "macos")]
-                            state.orbit_by_trackpad_points(dx, dy);
+                            {
+                                // winit converts NSEvent's logical deltas to physical pixels.
+                                let scale = state.window.scale_factor() as f32;
+                                let (dx, dy) =
+                                    (position.x as f32 / scale, position.y as f32 / scale);
+                                if dx.hypot(dy) >= 0.5 {
+                                    state.orbit_by_trackpad_points(dx, dy);
+                                }
+                            }
                             #[cfg(not(target_os = "macos"))]
-                            state.orbit_by_pixels(dx, dy, elapsed);
-                        }
+                            {
+                                let now = Instant::now();
+                                let elapsed = state
+                                    .last_orbit_input
+                                    .map(|last| {
+                                        now.duration_since(last).as_secs_f32().clamp(0.01, 0.1)
+                                    })
+                                    .unwrap_or(0.05);
+                                let (dx, dy) = (position.x as f32, position.y as f32);
+                                if dx.hypot(dy) >= 0.5 {
+                                    state.orbit_by_pixels(dx, dy, elapsed);
+                                }
+                            }
+                        })();
                         if phase == TouchPhase::Ended || phase == TouchPhase::Cancelled {
                             state.last_orbit_input = None;
                         }
