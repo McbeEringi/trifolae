@@ -7,7 +7,7 @@ use crate::{Camera, REFERENCE_CUBE_SIZE_MM, scene::Scene, shader, wgpu_layer, wg
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const MAX_DIMENSION: u32 = 8192;
-const CAPTURE_BACKGROUND_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 45);
+const CAPTURE_BACKGROUND_COLOR: egui::Color32 = egui::Color32::from_rgb(54, 60, 71);
 
 pub(crate) async fn capture_scene(
     scene: &Scene,
