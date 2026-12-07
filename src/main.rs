@@ -689,6 +689,19 @@ impl State {
         self.update_camera();
     }
 
+    #[cfg(target_os = "macos")]
+    fn orbit_by_trackpad_points(&mut self, dx: f32, dy: f32) {
+        const TRACKPAD_RADIANS_PER_POINT: f32 = 0.002;
+        self.camera.yaw -= dx * TRACKPAD_RADIANS_PER_POINT;
+        self.camera.pitch = (self.camera.pitch + dy * TRACKPAD_RADIANS_PER_POINT)
+            .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+        // AppKit already sends momentum-phase scroll events on macOS.
+        self.orbit_velocity = [0.0; 2];
+        self.orbit_input_distance = 0.0;
+        self.last_orbit_input = None;
+        self.update_camera();
+    }
+
     fn render(&mut self) {
         self.redraw_requested = false;
         self.advance_camera();
@@ -1128,13 +1141,25 @@ impl ApplicationHandler<UserEvent> for App {
                             state.orbit_input_distance = 0.0;
                             state.orbit_velocity = [0.0; 2];
                         }
+                        #[cfg(target_os = "macos")]
+                        let (dx, dy) = {
+                            // winit converts NSEvent's logical scroll deltas to physical pixels.
+                            let scale = state.window.scale_factor() as f32;
+                            (position.x as f32 / scale, position.y as f32 / scale)
+                        };
+                        #[cfg(not(target_os = "macos"))]
                         let now = Instant::now();
+                        #[cfg(not(target_os = "macos"))]
                         let elapsed = state
                             .last_orbit_input
                             .map(|last| now.duration_since(last).as_secs_f32().clamp(0.01, 0.1))
                             .unwrap_or(0.05);
+                        #[cfg(not(target_os = "macos"))]
                         let (dx, dy) = (position.x as f32, position.y as f32);
                         if dx.hypot(dy) >= 0.5 {
+                            #[cfg(target_os = "macos")]
+                            state.orbit_by_trackpad_points(dx, dy);
+                            #[cfg(not(target_os = "macos"))]
                             state.orbit_by_pixels(dx, dy, elapsed);
                         }
                         if phase == TouchPhase::Ended || phase == TouchPhase::Cancelled {
