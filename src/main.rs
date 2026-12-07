@@ -5,11 +5,13 @@ mod rhai_scene;
 mod scene;
 mod sdf_map;
 mod shader;
+#[cfg(target_os = "linux")]
+mod wayland_gestures;
 mod wgpu_layer;
 mod wgpu_util;
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs,
     path::PathBuf,
     sync::Arc,
@@ -18,9 +20,10 @@ use std::{
 
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
+    raw_window_handle::{HasDisplayHandle, RawDisplayHandle},
     window::{Window, WindowId},
 };
 
@@ -28,6 +31,14 @@ const MIN_CAMERA_DISTANCE: f32 = 0.5;
 const MAX_CAMERA_DISTANCE: f32 = 5000.0;
 const MAX_CAMERA_PITCH: f32 = std::f32::consts::FRAC_PI_2;
 const REFERENCE_CUBE_SIZE_MM: f32 = 50.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TouchGesture {
+    Idle,
+    Orbit,
+    Pan,
+    Pinch,
+}
 
 struct State {
     // Drop UI/clipboard handles first, then GPU resources, and keep the window alive
@@ -65,6 +76,13 @@ struct State {
     orbit_input_distance: f32,
     zoom_velocity: f32,
     last_zoom_input: Option<Instant>,
+    touch_points: BTreeMap<u64, [f64; 2]>,
+    touch_gesture: TouchGesture,
+    touch_pinch_distance: f64,
+    touch_started_at: Option<Instant>,
+    touch_start_position: [f64; 2],
+    touch_moved: bool,
+    touch_pan_armed_at: Option<Instant>,
     last_frame: Instant,
     wgpu_frames: u32,
     fps_updated_at: Instant,
@@ -319,6 +337,13 @@ impl State {
             orbit_input_distance: 0.0,
             zoom_velocity: 0.0,
             last_zoom_input: None,
+            touch_points: BTreeMap::new(),
+            touch_gesture: TouchGesture::Idle,
+            touch_pinch_distance: 0.0,
+            touch_started_at: None,
+            touch_start_position: [0.0; 2],
+            touch_moved: false,
+            touch_pan_armed_at: None,
             last_frame: Instant::now(),
             wgpu_frames: 0,
             fps_updated_at: Instant::now(),
@@ -459,6 +484,128 @@ impl State {
             self.camera.target[axis] += (-right[axis] * dx + up[axis] * dy) * world_per_pixel;
         }
         self.update_camera();
+    }
+
+    fn handle_touch(&mut self, touch: Touch) {
+        let position = [touch.location.x, touch.location.y];
+        let now = Instant::now();
+
+        match touch.phase {
+            TouchPhase::Started => {
+                if self.touch_points.is_empty() {
+                    if self.egui_ctx.is_pointer_over_egui() {
+                        return;
+                    }
+                    let pan_armed = self
+                        .touch_pan_armed_at
+                        .is_some_and(|time| now.duration_since(time) <= Duration::from_millis(800));
+                    self.touch_pan_armed_at = None;
+                    self.touch_gesture = if pan_armed {
+                        TouchGesture::Pan
+                    } else {
+                        TouchGesture::Orbit
+                    };
+                    self.touch_started_at = Some(now);
+                    self.touch_start_position = position;
+                    self.touch_moved = false;
+                    self.dragging = self.touch_gesture == TouchGesture::Orbit;
+                    self.panning = self.touch_gesture == TouchGesture::Pan;
+                    self.last_cursor = Some((position[0], position[1]));
+                    self.last_cursor_at = Some(now);
+                    self.orbit_velocity = [0.0; 2];
+                    self.zoom_velocity = 0.0;
+                    self.last_orbit_input = None;
+                    self.orbit_input_distance = 0.0;
+                } else if self.touch_points.len() == 1 {
+                    self.dragging = false;
+                    self.panning = false;
+                    self.touch_gesture = TouchGesture::Pinch;
+                    self.touch_moved = true;
+                    self.touch_pinch_distance = 0.0;
+                }
+                self.touch_points.insert(touch.id, position);
+                if self.touch_gesture == TouchGesture::Pinch && self.touch_points.len() == 2 {
+                    let mut points = self.touch_points.values();
+                    if let (Some(a), Some(b)) = (points.next(), points.next()) {
+                        self.touch_pinch_distance = (a[0] - b[0]).hypot(a[1] - b[1]);
+                    }
+                }
+            }
+            TouchPhase::Moved => {
+                let Some(previous) = self.touch_points.insert(touch.id, position) else {
+                    return;
+                };
+                match self.touch_gesture {
+                    TouchGesture::Orbit | TouchGesture::Pan if self.touch_points.len() == 1 => {
+                        let dx = (position[0] - previous[0]) as f32;
+                        let dy = (position[1] - previous[1]) as f32;
+                        let from_start = (position[0] - self.touch_start_position[0])
+                            .hypot(position[1] - self.touch_start_position[1]);
+                        self.touch_moved |= from_start >= 3.0;
+                        if self.touch_moved && dx.hypot(dy) >= 0.5 {
+                            if self.touch_gesture == TouchGesture::Orbit {
+                                let elapsed = self
+                                    .last_cursor_at
+                                    .map(|last| now.duration_since(last).as_secs_f32().max(0.001))
+                                    .unwrap_or(0.016);
+                                self.orbit_by_pixels(dx, dy, elapsed);
+                            } else {
+                                self.pan_by_pixels(dx, dy);
+                            }
+                        }
+                        self.last_cursor_at = Some(now);
+                    }
+                    TouchGesture::Pinch if self.touch_points.len() == 2 => {
+                        let mut points = self.touch_points.values();
+                        if let (Some(a), Some(b)) = (points.next(), points.next()) {
+                            let distance = (a[0] - b[0]).hypot(a[1] - b[1]);
+                            if self.touch_pinch_distance > 0.0 && distance > 0.0 {
+                                let log_delta = -(distance / self.touch_pinch_distance).ln() as f32;
+                                if log_delta.is_finite() && log_delta.abs() >= 0.002 {
+                                    self.zoom_by_log((log_delta * 0.25).clamp(-0.25, 0.25));
+                                }
+                            }
+                            self.touch_pinch_distance = distance;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TouchPhase::Ended => {
+                self.touch_points.remove(&touch.id);
+                if self.touch_points.is_empty() {
+                    let was_tap = self.touch_gesture == TouchGesture::Orbit
+                        && !self.touch_moved
+                        && self.touch_started_at.is_some_and(|start| {
+                            now.duration_since(start) < Duration::from_millis(500)
+                        });
+                    self.touch_pan_armed_at = was_tap.then_some(now);
+                    self.touch_gesture = TouchGesture::Idle;
+                    self.touch_started_at = None;
+                    self.dragging = false;
+                    self.panning = false;
+                    self.last_cursor = None;
+                    self.last_cursor_at = None;
+                } else {
+                    self.touch_gesture = TouchGesture::Idle;
+                    self.dragging = false;
+                    self.panning = false;
+                    self.touch_pan_armed_at = None;
+                }
+            }
+            TouchPhase::Cancelled => {
+                self.touch_points.remove(&touch.id);
+                self.touch_gesture = TouchGesture::Idle;
+                self.touch_started_at = None;
+                self.touch_pan_armed_at = None;
+                self.dragging = false;
+                self.panning = false;
+                self.last_cursor = None;
+                self.last_cursor_at = None;
+                self.orbit_velocity = [0.0; 2];
+                self.zoom_velocity = 0.0;
+            }
+        }
     }
 
     fn set_fov_degrees(&mut self, requested: f32) {
@@ -812,12 +959,17 @@ fn load_scene() -> scene::Scene {
     rhai_scene::compile(&source).expect("compile scene")
 }
 
-#[derive(Default)]
-struct App {
-    state: Option<State>,
+enum UserEvent {
+    WaylandPinch(f32),
 }
 
-impl ApplicationHandler for App {
+struct App {
+    state: Option<State>,
+    event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    gesture_listener_started: bool,
+}
+
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
             return;
@@ -827,6 +979,27 @@ impl ApplicationHandler for App {
                 .create_window(Window::default_attributes().with_title("Trifolae"))
                 .expect("create window"),
         );
+
+        #[cfg(target_os = "linux")]
+        if !self.gesture_listener_started {
+            if let Ok(handle) = window.display_handle() {
+                if let RawDisplayHandle::Wayland(display) = handle.as_raw() {
+                    let proxy = self.event_loop_proxy.clone();
+                    match wayland_gestures::listen(display.display, move |change| {
+                        let _ = proxy.send_event(UserEvent::WaylandPinch(change));
+                    }) {
+                        Ok(()) => {
+                            self.gesture_listener_started = true;
+                            eprintln!("Waylandタッチパッドのピンチ操作を有効にしました");
+                        }
+                        Err(error) => {
+                            eprintln!("Waylandタッチパッドジェスチャを初期化できません: {error}")
+                        }
+                    }
+                }
+            }
+        }
+
         self.state = Some(pollster::block_on(State::new(window)));
         event_loop.set_control_flow(ControlFlow::Wait);
     }
@@ -838,16 +1011,18 @@ impl ApplicationHandler for App {
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
         let is_cursor_move = matches!(&event, WindowEvent::CursorMoved { .. });
         let egui_response = state.egui_winit.on_window_event(&state.window, &event);
-        let continuing_camera_drag = (state.dragging || state.panning)
-            && matches!(
-                event,
-                WindowEvent::CursorMoved { .. }
-                    | WindowEvent::MouseInput {
-                        button: MouseButton::Left | MouseButton::Right,
-                        state: ElementState::Released,
-                        ..
-                    }
-            );
+        let continuing_camera_drag =
+            (state.dragging || state.panning || !state.touch_points.is_empty())
+                && matches!(
+                    event,
+                    WindowEvent::CursorMoved { .. }
+                        | WindowEvent::Touch(_)
+                        | WindowEvent::MouseInput {
+                            button: MouseButton::Left | MouseButton::Right,
+                            state: ElementState::Released,
+                            ..
+                        }
+                );
         let starts_camera_drag = matches!(
             event,
             WindowEvent::MouseInput {
@@ -939,21 +1114,32 @@ impl ApplicationHandler for App {
                 state.last_cursor = Some((position.x, position.y));
                 state.last_cursor_at = Some(Instant::now());
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (horizontal, vertical) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * 24.0, y),
-                    MouseScrollDelta::PixelDelta(p) => (p.x as f32, (p.y as f32) * 0.01),
-                };
-                if horizontal.abs() >= 0.5 {
-                    let now = Instant::now();
-                    let elapsed = state
-                        .last_orbit_input
-                        .map(|t| now.duration_since(t).as_secs_f32().clamp(0.01, 0.1))
-                        .unwrap_or(0.05);
-                    state.orbit_by_pixels(horizontal, 0.0, elapsed);
-                }
-                if vertical.abs() >= 0.001 {
-                    state.zoom_by_log(-vertical * 0.12);
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                match delta {
+                    // Pixel deltas are emitted for touchpad pan on Wayland and macOS.
+                    MouseScrollDelta::PixelDelta(position) => {
+                        if phase == TouchPhase::Started {
+                            state.last_orbit_input = None;
+                            state.orbit_input_distance = 0.0;
+                            state.orbit_velocity = [0.0; 2];
+                        }
+                        let now = Instant::now();
+                        let elapsed = state
+                            .last_orbit_input
+                            .map(|last| now.duration_since(last).as_secs_f32().clamp(0.01, 0.1))
+                            .unwrap_or(0.05);
+                        let (dx, dy) = (position.x as f32, position.y as f32);
+                        if dx.hypot(dy) >= 0.5 {
+                            state.orbit_by_pixels(dx, dy, elapsed);
+                        }
+                        if phase == TouchPhase::Ended || phase == TouchPhase::Cancelled {
+                            state.last_orbit_input = None;
+                        }
+                    }
+                    MouseScrollDelta::LineDelta(_, vertical) if vertical.abs() >= 0.001 => {
+                        state.zoom_by_log(-vertical * 0.12);
+                    }
+                    MouseScrollDelta::LineDelta(_, _) => {}
                 }
             }
             WindowEvent::PinchGesture { delta, .. } if delta.is_finite() && delta.abs() > 0.002 => {
@@ -1003,6 +1189,7 @@ impl ApplicationHandler for App {
             WindowEvent::DoubleTapGesture { .. } => {
                 state.toggle_projection();
             }
+            WindowEvent::Touch(touch) => state.handle_touch(touch),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let step = 0.08;
                 let key = event
@@ -1080,6 +1267,21 @@ impl ApplicationHandler for App {
         if !is_redraw && !is_cursor_move {
             state.redraw_requested = true;
             state.fps_refresh_only = false;
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let Some(state) = &mut self.state else {
+            return;
+        };
+        match event {
+            UserEvent::WaylandPinch(change) if change.is_finite() => {
+                state.zoom_by_log(-(change * 0.25).clamp(-0.25, 0.25));
+                state.redraw_requested = true;
+                state.fps_refresh_only = false;
+                state.window.request_redraw();
+            }
+            UserEvent::WaylandPinch(_) => {}
         }
     }
 
@@ -1251,7 +1453,13 @@ fn main() {
         }
         return;
     }
-    let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = App::default();
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("create event loop");
+    let mut app = App {
+        state: None,
+        event_loop_proxy: event_loop.create_proxy(),
+        gesture_listener_started: false,
+    };
     event_loop.run_app(&mut app).expect("run application");
 }
