@@ -60,7 +60,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         ray_dir = forward;
     }
 
-    let background = vec3<f32>(0.035, 0.045, 0.065);
+    let background = viewport.animation.yzw;
     var color = vec3<f32>(0.0);
     var transmittance = 1.0;
     var first_hit_t = 1.0e20;

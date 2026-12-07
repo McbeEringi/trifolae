@@ -7,6 +7,7 @@ use crate::{Camera, REFERENCE_CUBE_SIZE_MM, scene::Scene, shader, wgpu_layer, wg
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const MAX_DIMENSION: u32 = 8192;
+const CAPTURE_BACKGROUND_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 45);
 
 pub(crate) async fn capture_scene(
     scene: &Scene,
@@ -36,7 +37,14 @@ pub(crate) async fn capture_scene(
         wgpu_util::create_glyph_atlas(&device, &queue);
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("capture camera uniform"),
-        contents: &wgpu_layer::camera_bytes(width, height, camera, true, 0.0),
+        contents: &wgpu_layer::camera_bytes(
+            width,
+            height,
+            camera,
+            true,
+            0.0,
+            CAPTURE_BACKGROUND_COLOR,
+        ),
         usage: wgpu::BufferUsages::UNIFORM,
     });
 

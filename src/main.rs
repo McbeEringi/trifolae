@@ -1,4 +1,6 @@
 mod capture;
+#[cfg(target_os = "linux")]
+mod desktop_theme;
 mod egui_layer;
 mod mesh;
 mod rhai_scene;
@@ -223,6 +225,7 @@ impl State {
                 initial_camera,
                 true,
                 0.0,
+                egui::Visuals::light().panel_fill,
             ),
         );
 
@@ -453,6 +456,7 @@ impl State {
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
+                self.egui_ctx.global_style().visuals.panel_fill,
             ),
         );
         self.redraw_requested = true;
@@ -469,6 +473,7 @@ impl State {
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
+                self.egui_ctx.global_style().visuals.panel_fill,
             ),
         );
         self.redraw_requested = true;
@@ -710,17 +715,6 @@ impl State {
         if self.animation_active {
             self.update_camera();
         }
-        self.queue.write_buffer(
-            &self.resolution,
-            0,
-            &wgpu_layer::camera_bytes(
-                self.config.width,
-                self.scene_view_height.min(self.config.height).max(1),
-                self.camera,
-                self.show_guides,
-                self.animation_started.elapsed().as_secs_f32(),
-            ),
-        );
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -789,6 +783,18 @@ impl State {
         if let Some(format) = panel_actions.export_format {
             self.export_format = format;
         }
+        self.queue.write_buffer(
+            &self.resolution,
+            0,
+            &wgpu_layer::camera_bytes(
+                self.config.width,
+                self.scene_view_height.min(self.config.height).max(1),
+                self.camera,
+                self.show_guides,
+                self.animation_started.elapsed().as_secs_f32(),
+                self.egui_ctx.global_style().visuals.panel_fill,
+            ),
+        );
         self.egui_winit
             .handle_platform_output(&self.window, output.platform_output);
         let paint_jobs = self
@@ -979,6 +985,8 @@ fn load_scene() -> scene::Scene {
 enum UserEvent {
     #[cfg(target_os = "linux")]
     WaylandPinch(f32),
+    #[cfg(target_os = "linux")]
+    ThemeChanged(desktop_theme::Scheme),
 }
 
 struct App {
@@ -987,6 +995,8 @@ struct App {
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
     gesture_listener_started: bool,
+    #[cfg(target_os = "linux")]
+    theme_listener_started: bool,
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -1021,6 +1031,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         self.state = Some(pollster::block_on(State::new(window)));
+        #[cfg(target_os = "linux")]
+        if !self.theme_listener_started {
+            let proxy = self.event_loop_proxy.clone();
+            desktop_theme::watch(move |scheme| {
+                let _ = proxy.send_event(UserEvent::ThemeChanged(scheme));
+            });
+            self.theme_listener_started = true;
+        }
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
@@ -1321,6 +1339,18 @@ impl ApplicationHandler<UserEvent> for App {
                     state.window.request_redraw();
                 }
                 UserEvent::WaylandPinch(_) => {}
+                UserEvent::ThemeChanged(scheme) => {
+                    let theme = match scheme {
+                        desktop_theme::Scheme::Light => egui::Theme::Light,
+                        desktop_theme::Scheme::Dark => egui::Theme::Dark,
+                    };
+                    state
+                        .egui_ctx
+                        .options_mut(|options| options.fallback_theme = theme);
+                    state.redraw_requested = true;
+                    state.fps_refresh_only = false;
+                    state.window.request_redraw();
+                }
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -1504,6 +1534,8 @@ fn main() {
         event_loop_proxy: event_loop.create_proxy(),
         #[cfg(target_os = "linux")]
         gesture_listener_started: false,
+        #[cfg(target_os = "linux")]
+        theme_listener_started: false,
     };
     event_loop.run_app(&mut app).expect("run application");
 }

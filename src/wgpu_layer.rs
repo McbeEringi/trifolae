@@ -43,6 +43,7 @@ pub(crate) fn camera_bytes(
     camera: Camera,
     show_guides: bool,
     animation_time: f32,
+    background_color: egui::Color32,
 ) -> [u8; 96] {
     // The WGSL uniform is six vec4<f32> values, serialized explicitly.
     let safe_height = height.max(1) as f32;
@@ -83,15 +84,24 @@ pub(crate) fn camera_bytes(
         camera.target[2],
         camera.ortho_half_height,
         animation_time,
-        0.0,
-        0.0,
-        0.0,
+        srgb_to_linear(background_color.r()),
+        srgb_to_linear(background_color.g()),
+        srgb_to_linear(background_color.b()),
     ];
     let mut bytes = [0; 96];
     for (i, value) in values.iter().enumerate() {
         bytes[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
     }
     bytes
+}
+
+fn srgb_to_linear(channel: u8) -> f32 {
+    let value = f32::from(channel) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn grid_scale_pair(target_spacing: f32) -> (f32, f32, f32) {
