@@ -24,10 +24,10 @@
 | `Mat4` | 4×4変換行列 |
 | `Sdf2` | XY平面上の2D形状 |
 | `Sdf3` | 3D形状 |
-<!-- | `Bounds2` | 2D軸平行境界ボックス 実態は`#{origin<Vec2>,size<Vec2>}` | -->
-<!-- | `Bounds3` | 3D軸平行境界ボックス 実態は`#{origin<Vec3>,size<Vec3>}` | -->
 | `Color` | 正規化RGBA色 実態は`Vec4` 範囲外はclamp |
 | `HexColor` | `#GG`(グレースケール), `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`形式の色 |
+<!-- | `Bounds2` | 2D軸平行境界ボックス 実態は`#{origin<Vec2>,size<Vec2>}` | -->
+<!-- | `Bounds3` | 3D軸平行境界ボックス 実態は`#{origin<Vec3>,size<Vec3>}` | -->
 
 ### swizzle
 `VecN`の各要素には`xyzw`または`rgba`でアクセスできる。
@@ -71,11 +71,11 @@
 |---|---|
 | `line(a?<Vec3>=[0,0,0], b<Vec3>, r?<Num\|Num[2]>=0)` | 線分ab rはそれぞれの座標での径 |
 | `torus(r<Num>, angle?<Num>=2*PI())` | XY平面上の円弧状の中心線。angleで弧の範囲を指定 |
+<!-- | `quad(a<Vec3>, b<Vec3>, c<Vec3>)` | 二次ベジェ曲線 | -->
+<!-- | `cubic(a<Vec3>, b<Vec3>, c<Vec3>, c<Vec3>)` | 三次ベジェ曲線 | -->
 <!-- Temporarily disabled: expensive sampled centerline evaluation. -->
 <!-- | `torus_knot(r_maj<Num>,pq<Int[2]>)` | (p,q)型トーラス結び目。`r_min=r_maj/2` | -->
 <!-- | `torus_knot(r_maj<Num>,r_min<Num>,pq<Int[2]>)` | `r_min`を指定した(p,q)型トーラス結び目 | -->
-<!-- | `quad(a<Vec3>, b<Vec3>, c<Vec3>)` | 二次ベジェ曲線 | -->
-<!-- | `cubic(a<Vec3>, b<Vec3>, c<Vec3>, c<Vec3>)` | 三次ベジェ曲線 | -->
 
 <!-- トーラス結び目の中心線は`((r_maj + r_min cos(qt)) cos(pt), (r_maj + r_min cos(qt)) sin(pt), r_min sin(qt))`です。`p`と`q`は1〜32の互いに素な整数です。断面の太さは`.offset(r)`で指定します。 -->
 
@@ -85,17 +85,17 @@
 
 | メソッド | 説明 |
 |---|---|
-<!-- | `.domain(fn \|p:<VecN>\| -> p2<VecN>)` | 評価座標を変換 | -->
 | `.mat(matrix<Mat{N+1}\|MatN>)` | 行列で座標を変換 |
 | `.translate(pos<VecN>)` | 形状を移動 (`.move()`) |
 | `.rotate(angle<Num>)` | Z軸回りに回転 (rad) |
 | `.scale(value<Num\|VecN>)` | 一様または軸別に拡大・縮小 |
 | `.bend(value<VecN>)` | 座標に応じて回転 |
 | `.elongate(value<VecN>)` | 符号を保って各軸に引き伸ばす |
-<!-- | `.displace(fn \|d:<Num>,p:<VecN>\| -> d2<Num>)` | 座標依存の値で表面を変位 | -->
 | `.offset(value<Num>)` | 表面を膨張・収縮 |
 | `.shell(thickness<Num>)` | 指定厚の殻を作る |
 | `.difference(shapes[]<SdfN>, smoothness?<Num>=closure_smoothness)` | 形状を差し引く。演算子は`-` |
+<!-- | `.domain(fn \|p:<VecN>\| -> p2<VecN>)` | 評価座標を変換 | -->
+<!-- | `.displace(fn \|d:<Num>,p:<VecN>\| -> d2<Num>)` | 座標依存の値で表面を変位 | -->
 
 `.mat()`は行優先（row-major）の行列を受け取る。行列と座標の列ベクトルの積で変換し、平行移動は最終列に置く。行配列または行優先の一次元配列で指定する。
 
