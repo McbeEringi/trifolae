@@ -142,7 +142,7 @@ smoothness(2.0, || {
 入力が1形状なら、その形状をそのまま返す。
 
 | 関数 | 説明 |
-|---|---|---|
+|---|---|
 | `union(shapes[]<SdfN>, smoothness?<Num>=closure_smoothness)` | 形状を結合。演算子は`+` |
 | `intersection(shapes[]<SdfN>, smoothness?<Num>=closure_smoothness)` | 形状の共通部分。演算子は`*` |
 
