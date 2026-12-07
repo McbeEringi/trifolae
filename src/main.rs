@@ -288,6 +288,8 @@ impl State {
         let pipeline =
             wgpu_layer::create_pipeline(&device, config.format, &pipeline_layout, &shader_source);
         let egui_ctx = egui::Context::default();
+        // Wayland may not report a system theme; prefer a usable light default there.
+        egui_ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
         egui_layer::install_japanese_font(&egui_ctx);
         let egui_winit = egui_winit::State::new(
             egui_ctx.clone(),

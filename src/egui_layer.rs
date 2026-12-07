@@ -12,6 +12,7 @@ pub(crate) fn show_log_panel(
     export_format: crate::mesh::ExportFormat,
 ) -> (f32, PanelActions) {
     let mut actions = PanelActions::default();
+    let panel_fill = ui.visuals().panel_fill;
     let mut fov_degrees = camera.fov_degrees;
     let mut guides = show_guides;
     let mut orthographic = camera.orthographic;
@@ -24,12 +25,14 @@ pub(crate) fn show_log_panel(
         .size_range(76.0..=320.0)
         .frame(
             egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 19, 28))
+                .fill(panel_fill)
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("ログ");
+                ui.separator();
+                egui::global_theme_preference_buttons(ui);
                 ui.separator();
                 ui.label(format!("wgpu FPS {:.0}", fps));
                 ui.separator();
@@ -101,7 +104,7 @@ pub(crate) fn show_log_panel(
                             egui::Label::new(
                                 egui::RichText::new(message)
                                     .monospace()
-                                    .color(egui::Color32::from_rgb(205, 215, 230)),
+                                    .color(ui.visuals().text_color()),
                             )
                             .selectable(true),
                         );
@@ -167,7 +170,7 @@ pub(crate) fn show_camera_indicator(
                     [center, negative_tip],
                     egui::Stroke::new(1.7, negative_color),
                 );
-                painter.circle_filled(center, 3.0, egui::Color32::from_gray(220));
+                painter.circle_filled(center, 3.0, ui.visuals().text_color());
 
                 for (sign, tip, color, view) in [
                     ("+", positive_tip, positive_color, positive_view),
@@ -183,7 +186,7 @@ pub(crate) fn show_camera_indicator(
                     painter.circle_stroke(
                         tip,
                         if response.hovered() { 5.4 } else { 4.2 },
-                        egui::Stroke::new(1.0, egui::Color32::from_gray(235)),
+                        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color),
                     );
                     if response.clicked() {
                         selected = Some(view);

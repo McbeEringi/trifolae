@@ -67,7 +67,9 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
 
     let candidates = system_japanese_fonts();
     let mut atlas = vec![0_u8; (GLYPH_ATLAS_WIDTH * GLYPH_CELL_HEIGHT) as usize];
-    let mut font_loaded = false;
+    let mut loaded_fonts = 0;
+    let characters: Vec<char> = "0123456789-.".chars().collect();
+    let mut rendered = vec![false; characters.len()];
     for (path, index) in candidates {
         let Ok(bytes) = fs::read(&path) else {
             continue;
@@ -76,7 +78,11 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
             continue;
         };
         let scaled = font.as_scaled(GLYPH_FONT_SIZE);
-        for (glyph_index, character) in "0123456789-.".chars().enumerate() {
+        let mut rendered_from_font = false;
+        for (glyph_index, character) in characters.iter().copied().enumerate() {
+            if rendered[glyph_index] {
+                continue;
+            }
             let glyph_id = font.glyph_id(character);
             if glyph_id.0 == 0 {
                 continue;
@@ -85,6 +91,8 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
             let baseline_y = 30.0;
             let glyph = glyph_id.with_scale_and_position(GLYPH_FONT_SIZE, point(pen_x, baseline_y));
             if let Some(outlined) = scaled.outline_glyph(glyph) {
+                rendered_from_font = true;
+                rendered[glyph_index] = true;
                 let bounds = outlined.px_bounds();
                 outlined.draw(|x, y, coverage| {
                     let atlas_x = glyph_index as i32 * GLYPH_CELL_WIDTH as i32
@@ -102,11 +110,15 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
                 });
             }
         }
-        eprintln!("座標ラベル用フォントを読み込みました: {}", path.display());
-        font_loaded = true;
-        break;
+        if rendered_from_font {
+            eprintln!("座標ラベル用フォントを読み込みました: {}", path.display());
+            loaded_fonts += 1;
+            if loaded_fonts == 3 || rendered.iter().all(|&glyph| glyph) {
+                break;
+            }
+        }
     }
-    if !font_loaded {
+    if loaded_fonts == 0 {
         eprintln!("座標ラベル用フォントが見つからず、組み込みの数字を使用します");
         rasterize_builtin_glyphs(&mut atlas);
     }
@@ -154,27 +166,21 @@ fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
 
 pub(crate) fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
     let mut fonts = Vec::new();
-    if let Some(path) = std::env::var_os("SDF_JAPANESE_FONT") {
-        fonts.push((PathBuf::from(path), 0));
-    }
-
     #[cfg(target_os = "linux")]
-    for pattern in ["monospace:lang=ja", "sans-serif:lang=ja"] {
-        if let Ok(output) = Command::new("fc-match")
-            .args(["-s", "-f", "%{index}\\n%{file}\\n", pattern])
-            .output()
-        {
-            let lines = String::from_utf8_lossy(&output.stdout);
-            let mut lines = lines.lines();
-            for _ in 0..2 {
-                let (Some(index), Some(path)) = (lines.next(), lines.next()) else {
-                    break;
-                };
-                let index = index.parse().unwrap_or(0);
-                let path = PathBuf::from(path);
-                if path.is_file() && !fonts.iter().any(|(candidate, _)| candidate == &path) {
-                    fonts.push((path, index));
-                }
+    if let Ok(output) = Command::new("fc-match")
+        .args(["-s", "-f", "%{index}\\n%{file}\\n", "monospace"])
+        .output()
+    {
+        let lines = String::from_utf8_lossy(&output.stdout);
+        let mut lines = lines.lines();
+        for _ in 0..3 {
+            let (Some(index), Some(path)) = (lines.next(), lines.next()) else {
+                break;
+            };
+            let index = index.parse().unwrap_or(0);
+            let path = PathBuf::from(path);
+            if path.is_file() && !fonts.iter().any(|(candidate, _)| candidate == &path) {
+                fonts.push((path, index));
             }
         }
     }
@@ -182,16 +188,15 @@ pub(crate) fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
     #[cfg(target_os = "macos")]
     for path in [
         "/System/Library/Fonts/SFMono-Regular.otf",
+        "/System/Library/Fonts/Supplemental/Menlo.ttc",
         "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     ] {
         fonts.push((PathBuf::from(path), 0));
     }
 
     #[cfg(target_os = "windows")]
     if let Some(windows_dir) = std::env::var_os("WINDIR") {
-        for name in ["msgothic.ttc", "YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc"] {
+        for name in ["consola.ttf", "lucon.ttf", "msgothic.ttc"] {
             fonts.push((PathBuf::from(&windows_dir).join("Fonts").join(name), 0));
         }
     }
