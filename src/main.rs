@@ -18,12 +18,13 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(target_os = "linux")]
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
-    raw_window_handle::{HasDisplayHandle, RawDisplayHandle},
     window::{Window, WindowId},
 };
 
@@ -719,7 +720,7 @@ impl State {
         let raw_input = self.egui_winit.take_egui_input(&self.window);
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
-        let output = self.egui_ctx.run_ui(raw_input, |ui| {
+        let mut output = self.egui_ctx.run_ui(raw_input, |ui| {
             (scene_height_points, panel_actions) = egui_layer::show_log_panel(
                 ui,
                 self.fps,
@@ -860,6 +861,7 @@ impl State {
         for id in &output.textures_delta.free {
             self.egui_renderer.free_texture(id);
         }
+        output.textures_delta.clear();
         self.queue.present(frame);
     }
 
@@ -960,12 +962,15 @@ fn load_scene() -> scene::Scene {
 }
 
 enum UserEvent {
+    #[cfg(target_os = "linux")]
     WaylandPinch(f32),
 }
 
 struct App {
     state: Option<State>,
+    #[cfg(target_os = "linux")]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    #[cfg(target_os = "linux")]
     gesture_listener_started: bool,
 }
 
@@ -1271,18 +1276,23 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        let Some(state) = &mut self.state else {
-            return;
-        };
-        match event {
-            UserEvent::WaylandPinch(change) if change.is_finite() => {
-                state.zoom_by_log(-(change * 0.25).clamp(-0.25, 0.25));
-                state.redraw_requested = true;
-                state.fps_refresh_only = false;
-                state.window.request_redraw();
+        #[cfg(target_os = "linux")]
+        {
+            let Some(state) = &mut self.state else {
+                return;
+            };
+            match event {
+                UserEvent::WaylandPinch(change) if change.is_finite() => {
+                    state.zoom_by_log(-(change * 0.25).clamp(-0.25, 0.25));
+                    state.redraw_requested = true;
+                    state.fps_refresh_only = false;
+                    state.window.request_redraw();
+                }
+                UserEvent::WaylandPinch(_) => {}
             }
-            UserEvent::WaylandPinch(_) => {}
         }
+        #[cfg(not(target_os = "linux"))]
+        match event {}
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1458,7 +1468,9 @@ fn main() {
         .expect("create event loop");
     let mut app = App {
         state: None,
+        #[cfg(target_os = "linux")]
         event_loop_proxy: event_loop.create_proxy(),
+        #[cfg(target_os = "linux")]
         gesture_listener_started: false,
     };
     event_loop.run_app(&mut app).expect("run application");
