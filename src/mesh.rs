@@ -15,6 +15,7 @@ pub enum ExportFormat {
 }
 const MAX_GRID_NODES: usize = 8_000_000;
 const PARALLEL_THRESHOLD: usize = 16_384;
+const OCTREE_LEAF_CELLS: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -61,6 +62,12 @@ pub fn export_mesh_with_progress(
 struct Mesh {
     vertices: Vec<Vertex>,
     faces: Vec<[u32; 3]>,
+}
+
+#[derive(Clone, Copy)]
+struct GridRegion {
+    min: [usize; 3],
+    max: [usize; 3],
 }
 
 fn parallel_chunks_mut<T, F, P>(values: &mut [T], work: F, mut report: P) -> Result<(), String>
@@ -163,6 +170,60 @@ where
     })
 }
 
+fn classify_grid_region(
+    scene: &Scene,
+    origin: [f32; 3],
+    spacing: [f32; 3],
+    lipschitz: f32,
+    region: GridRegion,
+    empty_regions: &mut Vec<(GridRegion, f32)>,
+    active_regions: &mut Vec<GridRegion>,
+) {
+    let center_index =
+        std::array::from_fn::<_, 3, _>(|axis| (region.min[axis] + region.max[axis]) as f32 * 0.5);
+    let center =
+        std::array::from_fn::<_, 3, _>(|axis| origin[axis] + center_index[axis] * spacing[axis]);
+    let half_extent = std::array::from_fn::<_, 3, _>(|axis| {
+        (region.max[axis] - region.min[axis]) as f32 * spacing[axis] * 0.5
+    });
+    let radius = length3(half_extent);
+    let distance = scene.distance(center);
+    // A Lipschitz bound certifies that no zero crossing exists inside this block.
+    let safe_margin = lipschitz * radius + 1.0e-4;
+    if distance.abs() > safe_margin {
+        empty_regions.push((region, distance.signum()));
+        return;
+    }
+
+    if (0..3).all(|axis| region.max[axis] - region.min[axis] <= OCTREE_LEAF_CELLS) {
+        active_regions.push(region);
+        return;
+    }
+
+    let split = std::array::from_fn::<_, 3, _>(|axis| region.max[axis] - region.min[axis] > 1);
+    let split_axes = (0..3).filter(|&axis| split[axis]).collect::<Vec<_>>();
+    for child_mask in 0..(1 << split_axes.len()) {
+        let mut child = region;
+        for (bit, &axis) in split_axes.iter().enumerate() {
+            let mid = region.min[axis] + (region.max[axis] - region.min[axis]) / 2;
+            if child_mask & (1 << bit) == 0 {
+                child.max[axis] = mid;
+            } else {
+                child.min[axis] = mid;
+            }
+        }
+        classify_grid_region(
+            scene,
+            origin,
+            spacing,
+            lipschitz,
+            child,
+            empty_regions,
+            active_regions,
+        );
+    }
+}
+
 fn dual_contour(
     scene: &Scene,
     cell_size_mm: f32,
@@ -200,12 +261,69 @@ fn dual_contour(
         ]
     };
 
+    let cell_dims = steps;
     let mut field = vec![0.0; node_count];
+    let mut empty_regions = Vec::new();
+    let mut active_regions = Vec::new();
+    let lipschitz = scene.distance_lipschitz_bound() * 1.001 + 1.0e-4;
+    if lipschitz.is_finite() && lipschitz > 0.0 {
+        classify_grid_region(
+            scene,
+            min,
+            spacing,
+            lipschitz,
+            GridRegion {
+                min: [0; 3],
+                max: cell_dims,
+            },
+            &mut empty_regions,
+            &mut active_regions,
+        );
+    } else {
+        active_regions.push(GridRegion {
+            min: [0; 3],
+            max: cell_dims,
+        });
+    }
+
+    for (region, sign) in empty_regions {
+        for x in region.min[0]..=region.max[0] {
+            for y in region.min[1]..=region.max[1] {
+                for z in region.min[2]..=region.max[2] {
+                    field[node_index(x, y, z)] = sign;
+                }
+            }
+        }
+    }
+    let mut exact_nodes = Vec::new();
+    let mut candidate_cells = Vec::new();
+    for &region in &active_regions {
+        for x in region.min[0]..=region.max[0] {
+            for y in region.min[1]..=region.max[1] {
+                for z in region.min[2]..=region.max[2] {
+                    exact_nodes.push(node_index(x, y, z));
+                }
+            }
+        }
+        for x in region.min[0]..region.max[0] {
+            for y in region.min[1]..region.max[1] {
+                for z in region.min[2]..region.max[2] {
+                    candidate_cells.push((x * cell_dims[1] + y) * cell_dims[2] + z);
+                }
+            }
+        }
+    }
+    exact_nodes.sort_unstable();
+    exact_nodes.dedup();
+    candidate_cells.sort_unstable();
+    candidate_cells.dedup();
+    let exact_count = exact_nodes.len();
+    let mut exact_values = vec![0.0; exact_count];
     parallel_chunks_mut(
-        &mut field,
+        &mut exact_values,
         |start, values, completed| {
             for (offset, value) in values.iter_mut().enumerate() {
-                let linear = start + offset;
+                let linear = exact_nodes[start + offset];
                 let z = linear % dims[2];
                 let y = (linear / dims[2]) % dims[1];
                 let x = linear / (dims[1] * dims[2]);
@@ -219,11 +337,13 @@ fn dual_contour(
                 completed.fetch_add(remainder, Ordering::Relaxed);
             }
         },
-        |done| progress(0.4 * done as f32 / node_count as f32),
+        |done| progress(0.4 * done as f32 / exact_count.max(1) as f32),
     )?;
+    for (index, value) in exact_nodes.into_iter().zip(exact_values) {
+        field[index] = value;
+    }
     progress(0.4);
 
-    let cell_dims = [steps[0], steps[1], steps[2]];
     let cell_count = cell_dims[0] * cell_dims[1] * cell_dims[2];
     let cell_index = |x: usize, y: usize, z: usize| (x * cell_dims[1] + y) * cell_dims[2] + z;
     let mut cell_vertices = vec![None; cell_count];
@@ -252,15 +372,17 @@ fn dual_contour(
         [3, 7],
     ];
 
+    let candidate_cell_count = candidate_cells.len();
     let vertices_by_cell = parallel_map_ranges(
-        cell_count,
+        candidate_cell_count,
         |start, end, completed| {
             let mut found = Vec::new();
-            for linear in start..end {
+            for item in start..end {
+                let linear = candidate_cells[item];
                 let z = linear % cell_dims[2];
                 let y = (linear / cell_dims[2]) % cell_dims[1];
                 let x = linear / (cell_dims[1] * cell_dims[2]);
-                if (linear - start) % 256 == 255 {
+                if (item - start) % 256 == 255 {
                     completed.fetch_add(256, Ordering::Relaxed);
                 }
                 let mut values = [0.0; 8];
@@ -327,7 +449,7 @@ fn dual_contour(
             }
             found
         },
-        |done| progress(0.4 + 0.32 * done as f32 / cell_count.max(1) as f32),
+        |done| progress(0.4 + 0.32 * done as f32 / candidate_cell_count.max(1) as f32),
     )?;
     let mut vertices = Vec::with_capacity(vertices_by_cell.len());
     for (linear, vertex) in vertices_by_cell {
@@ -504,6 +626,9 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
         .sqrt()
         .max(1.0e-20);
     [a[0] / l, a[1] / l, a[2] / l]
+}
+fn length3(a: [f32; 3]) -> f32 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }
 fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
