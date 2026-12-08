@@ -1296,16 +1296,18 @@ impl State {
                         Ok((summary.vertices, summary.faces))
                     })
                 }
-                mesh::ExportFormat::Obj => mesh::export_mesh_with_progress(
-                    &scene,
-                    mesh::DEFAULT_CELL_SIZE_MM,
-                    format,
-                    &mut report_progress,
-                )
-                .and_then(|export| {
-                    io::save_binary(&path, &export.bytes)?;
-                    Ok((export.vertices, export.faces))
-                }),
+                mesh::ExportFormat::Obj => {
+                    io::create_binary_output(&path).and_then(|mut output| {
+                        let summary = mesh::export_obj_to_writer(
+                            &scene,
+                            mesh::DEFAULT_CELL_SIZE_MM,
+                            &mut output,
+                            &mut report_progress,
+                        )?;
+                        output.finish()?;
+                        Ok((summary.vertices, summary.faces))
+                    })
+                }
             };
             if result.is_ok() {
                 progress.store(1000, Ordering::Relaxed);
@@ -2114,12 +2116,12 @@ fn main() {
                 output.finish()?;
                 Ok((summary.vertices, summary.faces))
             }),
-            mesh::ExportFormat::Obj => {
-                mesh::export_mesh(&scene, cell_size_mm, format).and_then(|export| {
-                    io::save_binary(&path, &export.bytes)?;
-                    Ok((export.vertices, export.faces))
-                })
-            }
+            mesh::ExportFormat::Obj => io::create_binary_output(&path).and_then(|mut output| {
+                let summary =
+                    mesh::export_obj_to_writer(&scene, cell_size_mm, &mut output, &mut |_| {})?;
+                output.finish()?;
+                Ok((summary.vertices, summary.faces))
+            }),
         };
         match result {
             Ok((vertices, faces)) => {

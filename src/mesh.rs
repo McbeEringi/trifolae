@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -23,52 +23,9 @@ struct Vertex {
     normal: [f32; 3],
 }
 
-pub struct MeshExport {
-    pub bytes: Vec<u8>,
-    pub vertices: usize,
-    pub faces: usize,
-}
-
 pub struct MeshExportSummary {
     pub vertices: usize,
     pub faces: usize,
-}
-
-pub fn export_mesh(
-    scene: &Scene,
-    cell_size_mm: f32,
-    format: ExportFormat,
-) -> Result<MeshExport, String> {
-    export_mesh_with_progress(scene, cell_size_mm, format, &mut |_| {})
-}
-
-pub fn export_mesh_with_progress(
-    scene: &Scene,
-    cell_size_mm: f32,
-    format: ExportFormat,
-    progress: &mut dyn FnMut(f32),
-) -> Result<MeshExport, String> {
-    progress(0.0);
-    if format == ExportFormat::Stl {
-        let mut writer = Cursor::new(Vec::new());
-        let summary = export_stl_to_writer(scene, cell_size_mm, &mut writer, progress)?;
-        return Ok(MeshExport {
-            bytes: writer.into_inner(),
-            vertices: summary.vertices,
-            faces: summary.faces,
-        });
-    }
-
-    let mesh = dual_contour(scene, cell_size_mm, &mut |value| progress(value * 0.85))?;
-    let mut bytes = Vec::new();
-    let mut report_serialization = |value: f32| progress(0.85 + value * 0.14);
-    write_obj(&mesh, &mut bytes, &mut report_serialization)?;
-    progress(0.99);
-    Ok(MeshExport {
-        bytes,
-        vertices: mesh.vertices.len(),
-        faces: mesh.faces.len(),
-    })
 }
 
 pub fn export_stl_to_writer<W: Write + Seek>(
@@ -80,9 +37,62 @@ pub fn export_stl_to_writer<W: Write + Seek>(
     stream_stl(scene, cell_size_mm, writer, progress)
 }
 
-struct Mesh {
-    vertices: Vec<Vertex>,
-    faces: Vec<[u32; 3]>,
+pub fn export_obj_to_writer<W: Write>(
+    scene: &Scene,
+    cell_size_mm: f32,
+    writer: &mut W,
+    progress: &mut dyn FnMut(f32),
+) -> Result<MeshExportSummary, String> {
+    progress(0.0);
+    let mut emit = |element: MeshElement<'_>| match element {
+        MeshElement::Vertices(vertices) => {
+            writeln!(writer, "# dual contouring mesh").map_err(io_error)?;
+            for vertex in vertices {
+                writeln!(
+                    writer,
+                    "v {:.8} {:.8} {:.8}",
+                    vertex.position[0], vertex.position[1], vertex.position[2]
+                )
+                .map_err(io_error)?;
+            }
+            for vertex in vertices {
+                writeln!(
+                    writer,
+                    "vn {:.8} {:.8} {:.8}",
+                    vertex.normal[0], vertex.normal[1], vertex.normal[2]
+                )
+                .map_err(io_error)?;
+            }
+            Ok(())
+        }
+        MeshElement::Face(face) => {
+            writeln!(
+                writer,
+                "f {0}//{0} {1}//{1} {2}//{2}",
+                face[0] + 1,
+                face[1] + 1,
+                face[2] + 1
+            )
+            .map_err(io_error)?;
+            Ok(())
+        }
+    };
+    let (vertices, faces) = dual_contour_with_sink(
+        scene,
+        cell_size_mm,
+        &mut |value| progress(value * 0.98),
+        &mut emit,
+    )?;
+    progress(0.99);
+    Ok(MeshExportSummary {
+        vertices: vertices.len(),
+        faces,
+    })
+}
+
+enum MeshElement<'a> {
+    Vertices(&'a [Vertex]),
+    Face([u32; 3]),
 }
 
 #[derive(Clone, Copy)]
@@ -535,6 +545,204 @@ where
     })
 }
 
+fn append_faces_for_node(
+    linear: usize,
+    dims: [usize; 3],
+    steps: [usize; 3],
+    node_distances: &HashMap<usize, f32>,
+    cell_vertex_indices: &[(usize, u32)],
+    vertices: &[Vertex],
+    faces: &mut Vec<[u32; 3]>,
+) {
+    let node = [
+        linear / (dims[1] * dims[2]),
+        (linear / dims[2]) % dims[1],
+        linear % dims[2],
+    ];
+    for axis in 0..3 {
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        if node[axis] >= steps[axis]
+            || node[u] == 0
+            || node[u] >= steps[u]
+            || node[v] == 0
+            || node[v] >= steps[v]
+        {
+            continue;
+        }
+        let mut next = node;
+        next[axis] += 1;
+        let d0 = node_distances[&linear];
+        let next_linear = (next[0] * dims[1] + next[1]) * dims[2] + next[2];
+        let Some(&d1) = node_distances.get(&next_linear) else {
+            continue;
+        };
+        if (d0 <= 0.0) == (d1 <= 0.0) {
+            continue;
+        }
+        let b = node[u];
+        let c = node[v];
+        let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
+        let mut quad = [0u32; 4];
+        let mut valid = true;
+        for (i, (du, dv)) in offsets.into_iter().enumerate() {
+            let mut cell = node;
+            cell[u] = (b as isize + du) as usize;
+            cell[v] = (c as isize + dv) as usize;
+            let key = (cell[0] * steps[1] + cell[1]) * steps[2] + cell[2];
+            if let Ok(index) = cell_vertex_indices.binary_search_by_key(&key, |item| item.0) {
+                quad[i] = cell_vertex_indices[index].1;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
+            continue;
+        }
+        if d0 > 0.0 {
+            quad.swap(1, 3);
+        }
+        let split_02 = triangle_area2(quad[0], quad[1], quad[2], vertices)
+            .min(triangle_area2(quad[0], quad[2], quad[3], vertices));
+        let split_13 = triangle_area2(quad[0], quad[1], quad[3], vertices)
+            .min(triangle_area2(quad[1], quad[2], quad[3], vertices));
+        if split_13 > split_02 {
+            faces.push([quad[0], quad[1], quad[3]]);
+            faces.push([quad[1], quad[2], quad[3]]);
+        } else {
+            faces.push([quad[0], quad[1], quad[2]]);
+            faces.push([quad[0], quad[2], quad[3]]);
+        }
+    }
+}
+
+fn emit_faces_parallel(
+    nodes: &[usize],
+    dims: [usize; 3],
+    steps: [usize; 3],
+    node_distances: &HashMap<usize, f32>,
+    cell_vertex_indices: &[(usize, u32)],
+    vertices: &[Vertex],
+    progress: &mut dyn FnMut(f32),
+    emit: &mut dyn FnMut([u32; 3]) -> Result<(), String>,
+) -> Result<usize, String> {
+    let total = nodes.len();
+    let worker_count = if total < PARALLEL_THRESHOLD {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(total)
+    };
+    if worker_count == 1 {
+        let mut faces = Vec::new();
+        let mut face_count = 0;
+        for (index, &node) in nodes.iter().enumerate() {
+            append_faces_for_node(
+                node,
+                dims,
+                steps,
+                node_distances,
+                cell_vertex_indices,
+                vertices,
+                &mut faces,
+            );
+            if faces.len() >= 1024 {
+                face_count += faces.len();
+                for face in faces.drain(..) {
+                    emit(face)?;
+                }
+            }
+            if (index + 1) % 256 == 0 {
+                progress(0.72 + 0.13 * (index + 1) as f32 / total.max(1) as f32);
+            }
+        }
+        for face in faces {
+            emit(face)?;
+            face_count += 1;
+        }
+        progress(0.85);
+        return Ok(face_count);
+    }
+
+    let chunk_size = total.div_ceil(worker_count);
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<[u32; 3]>>(worker_count * 2);
+    let completed_nodes = AtomicUsize::new(0);
+    let mut face_count = 0usize;
+    let mut first_error = None;
+    thread::scope(|scope| {
+        for worker in 0..worker_count {
+            let start = worker * chunk_size;
+            if start >= total {
+                continue;
+            }
+            let end = (start + chunk_size).min(total);
+            let sender = sender.clone();
+            let completed_nodes = &completed_nodes;
+            scope.spawn(move || {
+                let mut faces = Vec::with_capacity(1024);
+                let mut unreported = 0;
+                for &node in &nodes[start..end] {
+                    append_faces_for_node(
+                        node,
+                        dims,
+                        steps,
+                        node_distances,
+                        cell_vertex_indices,
+                        vertices,
+                        &mut faces,
+                    );
+                    unreported += 1;
+                    if unreported == 256 {
+                        completed_nodes.fetch_add(unreported, Ordering::Relaxed);
+                        unreported = 0;
+                    }
+                    if faces.len() >= 1024 {
+                        if sender.send(std::mem::take(&mut faces)).is_err() {
+                            return;
+                        }
+                        faces = Vec::with_capacity(1024);
+                    }
+                }
+                if unreported != 0 {
+                    completed_nodes.fetch_add(unreported, Ordering::Relaxed);
+                }
+                if !faces.is_empty() {
+                    let _ = sender.send(faces);
+                }
+            });
+        }
+        drop(sender);
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(12)) {
+                Ok(faces) => {
+                    for face in faces {
+                        face_count += 1;
+                        if first_error.is_none()
+                            && let Err(error) = emit(face)
+                        {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let done = completed_nodes.load(Ordering::Relaxed).min(total);
+                    progress(0.72 + 0.13 * done as f32 / total.max(1) as f32);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let done = completed_nodes.load(Ordering::Relaxed).min(total);
+        progress(0.72 + 0.13 * done as f32 / total.max(1) as f32);
+    });
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    progress(0.85);
+    Ok(face_count)
+}
+
 fn classify_grid_region(
     scene: &Scene,
     origin: [f32; 3],
@@ -579,11 +787,12 @@ fn classify_grid_region(
     }
 }
 
-fn dual_contour(
+fn dual_contour_with_sink(
     scene: &Scene,
     cell_size_mm: f32,
     progress: &mut dyn FnMut(f32),
-) -> Result<Mesh, String> {
+    emit: &mut dyn FnMut(MeshElement<'_>) -> Result<(), String>,
+) -> Result<(Vec<Vertex>, usize), String> {
     if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
         return Err("セルサイズは正の有限値（mm）で指定してください".into());
     }
@@ -688,7 +897,6 @@ fn dual_contour(
     let node_distances: HashMap<_, _> = exact_nodes.iter().copied().zip(exact_values).collect();
     progress(0.4);
 
-    let cell_index = |x: usize, y: usize, z: usize| (x * cell_dims[1] + y) * cell_dims[2] + z;
     let corner_offsets = [
         [0, 0, 0],
         [1, 0, 0],
@@ -804,84 +1012,22 @@ fn dual_contour(
         vertices.push(vertex);
         cell_vertex_indices.push((linear, idx));
     }
+    emit(MeshElement::Vertices(&vertices))?;
     progress(0.72);
-
-    let mut faces = Vec::new();
-    let face_scan_count = exact_nodes.len().saturating_mul(3);
-    let face_stride = (face_scan_count / 100).max(1);
-    let mut completed = 0;
-    for &linear in &exact_nodes {
-        let node = [
-            linear / (dims[1] * dims[2]),
-            (linear / dims[2]) % dims[1],
-            linear % dims[2],
-        ];
-        for axis in 0..3 {
-            completed += 1;
-            if completed % face_stride == 0 {
-                progress(0.72 + 0.13 * completed as f32 / face_scan_count.max(1) as f32);
-            }
-            let u = (axis + 1) % 3;
-            let v = (axis + 2) % 3;
-            if node[axis] >= steps[axis]
-                || node[u] == 0
-                || node[u] >= steps[u]
-                || node[v] == 0
-                || node[v] >= steps[v]
-            {
-                continue;
-            }
-            let mut next = node;
-            next[axis] += 1;
-            let d0 = node_distances[&linear];
-            let next_linear = node_index(next[0], next[1], next[2]);
-            let Some(&d1) = node_distances.get(&next_linear) else {
-                continue;
-            };
-            if (d0 <= 0.0) == (d1 <= 0.0) {
-                continue;
-            }
-            let b = node[u];
-            let c = node[v];
-            let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
-            let mut quad = [0u32; 4];
-            let mut valid = true;
-            for (i, (du, dv)) in offsets.into_iter().enumerate() {
-                let mut cell = node;
-                cell[u] = (b as isize + du) as usize;
-                cell[v] = (c as isize + dv) as usize;
-                let key = cell_index(cell[0], cell[1], cell[2]);
-                if let Ok(index) = cell_vertex_indices.binary_search_by_key(&key, |item| item.0) {
-                    quad[i] = cell_vertex_indices[index].1;
-                } else {
-                    valid = false;
-                    break;
-                }
-            }
-            if !valid {
-                continue;
-            }
-            if d0 > 0.0 {
-                quad.swap(1, 3);
-            }
-            let split_02 = triangle_area2(quad[0], quad[1], quad[2], &vertices)
-                .min(triangle_area2(quad[0], quad[2], quad[3], &vertices));
-            let split_13 = triangle_area2(quad[0], quad[1], quad[3], &vertices)
-                .min(triangle_area2(quad[1], quad[2], quad[3], &vertices));
-            if split_13 > split_02 {
-                faces.push([quad[0], quad[1], quad[3]]);
-                faces.push([quad[1], quad[2], quad[3]]);
-            } else {
-                faces.push([quad[0], quad[1], quad[2]]);
-                faces.push([quad[0], quad[2], quad[3]]);
-            }
-        }
-    }
-    progress(0.85);
-    if vertices.is_empty() || faces.is_empty() {
+    let face_count = emit_faces_parallel(
+        &exact_nodes,
+        dims,
+        steps,
+        &node_distances,
+        &cell_vertex_indices,
+        &vertices,
+        progress,
+        &mut |face| emit(MeshElement::Face(face)),
+    )?;
+    if vertices.is_empty() || face_count == 0 {
         return Err("等値面が見つかりませんでした".into());
     }
-    Ok(Mesh { vertices, faces })
+    Ok((vertices, face_count))
 }
 
 fn solve_qef(samples: &[([f32; 3], [f32; 3])], center: [f32; 3]) -> [f32; 3] {
@@ -1012,53 +1158,6 @@ fn write_stl_triangle(out: &mut impl Write, triangle: [[f32; 3]; 3]) -> std::io:
         out.write_all(&value.to_le_bytes())?;
     }
     out.write_all(&0_u16.to_le_bytes())
-}
-
-fn write_obj(mesh: &Mesh, out: &mut Vec<u8>, progress: &mut dyn FnMut(f32)) -> Result<(), String> {
-    let total = mesh.vertices.len() * 2 + mesh.faces.len();
-    let stride = (total / 100).max(1);
-    let mut completed = 0;
-    writeln!(out, "# dual contouring mesh").map_err(io_error)?;
-    for v in &mesh.vertices {
-        writeln!(
-            out,
-            "v {:.8} {:.8} {:.8}",
-            v.position[0], v.position[1], v.position[2]
-        )
-        .map_err(io_error)?;
-        completed += 1;
-        if completed % stride == 0 {
-            progress(completed as f32 / total.max(1) as f32);
-        }
-    }
-    for v in &mesh.vertices {
-        writeln!(
-            out,
-            "vn {:.8} {:.8} {:.8}",
-            v.normal[0], v.normal[1], v.normal[2]
-        )
-        .map_err(io_error)?;
-        completed += 1;
-        if completed % stride == 0 {
-            progress(completed as f32 / total.max(1) as f32);
-        }
-    }
-    for f in &mesh.faces {
-        writeln!(
-            out,
-            "f {0}//{0} {1}//{1} {2}//{2}",
-            f[0] + 1,
-            f[1] + 1,
-            f[2] + 1
-        )
-        .map_err(io_error)?;
-        completed += 1;
-        if completed % stride == 0 {
-            progress(completed as f32 / total.max(1) as f32);
-        }
-    }
-    progress(1.0);
-    Ok(())
 }
 
 fn io_error(error: std::io::Error) -> String {
