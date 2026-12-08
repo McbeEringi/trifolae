@@ -442,6 +442,7 @@ impl Default for Material {
     }
 }
 
+#[derive(Clone)]
 pub struct Scene {
     shape: Shape,
 }

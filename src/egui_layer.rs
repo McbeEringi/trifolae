@@ -45,6 +45,7 @@ pub(crate) fn show_log_panel(
     fps: f32,
     fps_limit: u32,
     render_resolution_divisor: u32,
+    export_progress: Option<f32>,
     logs: &VecDeque<String>,
     camera: Camera,
     show_guides: bool,
@@ -161,6 +162,18 @@ pub(crate) fn show_log_panel(
                     }
                 });
         });
+    if let Some(progress) = export_progress {
+        egui::Area::new(egui::Id::unique("mesh_export_progress"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(220.0);
+                    ui.label("メッシュを書き出しています");
+                    ui.add(egui::ProgressBar::new(progress.clamp(0.0, 1.0)).show_percentage());
+                });
+            });
+    }
     (panel.response.rect.top(), actions)
 }
 

@@ -16,7 +16,10 @@ mod wgpu_util;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -71,6 +74,9 @@ struct State {
     scene_input: io::SceneInput,
     welcome_open: bool,
     file_dialog_busy: bool,
+    export_busy: bool,
+    export_progress: Option<Arc<AtomicU32>>,
+    export_progress_percent: u32,
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     scene: scene::Scene,
     current_functions: String,
@@ -105,6 +111,7 @@ struct State {
     render_resolution_divisor: u32,
     export_format: mesh::ExportFormat,
     export_path: Option<PathBuf>,
+    scene_revision: u64,
     next_frame_at: Instant,
     fps_refresh_only: bool,
     redraw_requested: bool,
@@ -375,6 +382,9 @@ impl State {
             scene_input,
             welcome_open,
             file_dialog_busy: false,
+            export_busy: false,
+            export_progress: None,
+            export_progress_percent: 0,
             event_loop_proxy,
             scene,
             current_functions: scene_function,
@@ -409,6 +419,7 @@ impl State {
             render_resolution_divisor: 1,
             export_format: mesh::ExportFormat::Stl,
             export_path: None,
+            scene_revision: 0,
             next_frame_at: Instant::now(),
             fps_refresh_only: false,
             redraw_requested: true,
@@ -453,6 +464,7 @@ impl State {
                 );
                 self.current_functions = scene_function;
                 self.scene = scene;
+                self.scene_revision = self.scene_revision.wrapping_add(1);
                 self.camera.morph = 0.0;
                 self.morph_started = Instant::now();
                 self.update_camera();
@@ -470,6 +482,7 @@ impl State {
     fn install_scene_input(&mut self, scene_input: io::SceneInput) {
         self.scene_input = scene_input;
         self.export_path = None;
+        self.scene_revision = self.scene_revision.wrapping_add(1);
         self.welcome_open = false;
         let message = format!("{}の監視を開始しました", self.scene_input.display_name());
         eprintln!("{message}");
@@ -920,12 +933,17 @@ impl State {
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
         let mut welcome_action = None;
+        let export_progress = self
+            .export_progress
+            .as_ref()
+            .map(|progress| progress.load(Ordering::Relaxed) as f32 / 1000.0);
         let mut output = self.egui_ctx.run_ui(raw_input, |ui| {
             (scene_height_points, panel_actions) = egui_layer::show_log_panel(
                 ui,
                 self.fps,
                 self.fps_limit,
                 self.render_resolution_divisor,
+                export_progress,
                 &self.logs,
                 self.camera,
                 self.show_guides,
@@ -1193,20 +1211,23 @@ impl State {
     }
 
     fn export_mesh(&mut self) {
+        if self.file_dialog_busy || self.export_busy {
+            return;
+        }
         let extension = match self.export_format {
             mesh::ExportFormat::Obj => "obj",
             mesh::ExportFormat::Stl => "stl",
         };
         if let Some(path) = self.export_path.clone() {
             let path = path.with_extension(extension);
-            self.export_mesh_to(path);
+            self.start_mesh_export(path);
         } else {
             self.export_mesh_as();
         }
     }
 
     fn export_mesh_as(&mut self) {
-        if self.file_dialog_busy {
+        if self.file_dialog_busy || self.export_busy {
             return;
         }
         let extension = match self.export_format {
@@ -1227,7 +1248,7 @@ impl State {
     fn complete_export_dialog(&mut self, result: Result<Option<PathBuf>, String>) {
         self.file_dialog_busy = false;
         match result {
-            Ok(Some(path)) => self.export_mesh_to(path),
+            Ok(Some(path)) => self.start_mesh_export(path),
             Ok(None) => {}
             Err(error) => {
                 eprintln!("エクスポート先を選択できません: {error}");
@@ -1239,37 +1260,86 @@ impl State {
         self.window.request_redraw();
     }
 
-    fn export_mesh_to(&mut self, path: PathBuf) {
-        let label = match self.export_format {
+    fn start_mesh_export(&mut self, path: PathBuf) {
+        if self.export_busy {
+            return;
+        }
+        let format = self.export_format;
+        let label = match format {
             mesh::ExportFormat::Obj => "OBJ",
             mesh::ExportFormat::Stl => "STL (binary)",
         };
-        match mesh::export_mesh(&self.scene, mesh::DEFAULT_CELL_SIZE_MM, self.export_format) {
-            Ok(export) => {
-                if let Err(error) = io::save_binary(&path, &export.bytes) {
-                    eprintln!("メッシュ出力に失敗: {error}");
-                    self.push_log(&format!("メッシュ出力に失敗: {error}"));
-                    return;
+        let scene = self.scene.clone();
+        let scene_revision = self.scene_revision;
+        let proxy = self.event_loop_proxy.clone();
+        let progress = Arc::new(AtomicU32::new(0));
+        self.export_progress = Some(progress.clone());
+        self.export_progress_percent = 0;
+        self.export_busy = true;
+        self.push_log(&format!("{label}のメッシュ生成を開始しました"));
+        std::thread::spawn(move || {
+            let worker_progress = progress.clone();
+            let result = mesh::export_mesh_with_progress(
+                &scene,
+                mesh::DEFAULT_CELL_SIZE_MM,
+                format,
+                &mut |value| {
+                    let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
+                    worker_progress.store(thousandths, Ordering::Relaxed);
+                },
+            )
+            .and_then(|export| {
+                io::save_binary(&path, &export.bytes)?;
+                Ok((export.vertices, export.faces))
+            });
+            if result.is_ok() {
+                progress.store(1000, Ordering::Relaxed);
+            }
+            let _ = proxy.send_event(UserEvent::MeshExportFinished {
+                path,
+                format,
+                scene_revision,
+                result,
+            });
+        });
+    }
+
+    fn complete_mesh_export(
+        &mut self,
+        path: PathBuf,
+        format: mesh::ExportFormat,
+        scene_revision: u64,
+        result: Result<(usize, usize), String>,
+    ) {
+        self.export_busy = false;
+        self.export_progress = None;
+        self.export_progress_percent = 0;
+        match result {
+            Ok((vertices, faces)) => {
+                if self.scene_revision == scene_revision {
+                    self.export_path = Some(path.clone());
                 }
-                self.export_path = Some(path.clone());
-                eprintln!(
-                    "{} ({label}) を出力しました（頂点 {}, 三角形 {}）",
-                    path.display(),
-                    export.vertices,
-                    export.faces
-                );
-                self.push_log(&format!(
+                let label = match format {
+                    mesh::ExportFormat::Obj => "OBJ",
+                    mesh::ExportFormat::Stl => "STL (binary)",
+                };
+                let message = format!(
                     "{} ({label}) を出力しました（頂点 {}、三角形 {}）",
                     path.display(),
-                    export.vertices,
-                    export.faces
-                ));
+                    vertices,
+                    faces
+                );
+                eprintln!("{message}");
+                self.push_log(&message);
             }
             Err(error) => {
                 eprintln!("メッシュ出力に失敗: {error}");
                 self.push_log(&format!("メッシュ出力に失敗: {error}"));
             }
         }
+        self.redraw_requested = true;
+        self.fps_refresh_only = false;
+        self.window.request_redraw();
     }
 }
 
@@ -1281,6 +1351,12 @@ fn load_scene(path: &std::path::Path) -> scene::Scene {
 enum UserEvent {
     SceneDialogFinished(Result<Option<io::SceneInput>, String>),
     ExportDialogFinished(Result<Option<PathBuf>, String>),
+    MeshExportFinished {
+        path: PathBuf,
+        format: mesh::ExportFormat,
+        scene_revision: u64,
+        result: Result<(usize, usize), String>,
+    },
     #[cfg(target_os = "linux")]
     WaylandPinch(f32),
     #[cfg(target_os = "linux")]
@@ -1782,6 +1858,16 @@ impl ApplicationHandler<UserEvent> for App {
                     state.complete_export_dialog(result);
                 }
             }
+            UserEvent::MeshExportFinished {
+                path,
+                format,
+                scene_revision,
+                result,
+            } => {
+                if let Some(state) = &mut self.state {
+                    state.complete_mesh_export(path, format, scene_revision, result);
+                }
+            }
             #[cfg(target_os = "linux")]
             UserEvent::WaylandPinch(change) if change.is_finite() => {
                 if let Some(state) = &mut self.state {
@@ -1817,6 +1903,16 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let now = Instant::now();
         state.reload_scene_if_changed();
+        if let Some(progress) = &state.export_progress {
+            let percent = progress.load(Ordering::Relaxed) / 10;
+            if percent != state.export_progress_percent {
+                state.export_progress_percent = percent;
+                if !state.redraw_requested {
+                    state.redraw_requested = true;
+                    state.fps_refresh_only = true;
+                }
+            }
+        }
         if now >= state.next_fps_update_at {
             let elapsed = now.duration_since(state.fps_updated_at).as_secs_f32();
             let measured_fps = state.wgpu_frames as f32 / elapsed.max(0.001);

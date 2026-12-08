@@ -29,12 +29,24 @@ pub fn export_mesh(
     cell_size_mm: f32,
     format: ExportFormat,
 ) -> Result<MeshExport, String> {
-    let mesh = dual_contour(scene, cell_size_mm)?;
+    export_mesh_with_progress(scene, cell_size_mm, format, &mut |_| {})
+}
+
+pub fn export_mesh_with_progress(
+    scene: &Scene,
+    cell_size_mm: f32,
+    format: ExportFormat,
+    progress: &mut dyn FnMut(f32),
+) -> Result<MeshExport, String> {
+    progress(0.0);
+    let mesh = dual_contour(scene, cell_size_mm, &mut |value| progress(value * 0.85))?;
     let mut bytes = Vec::new();
+    let mut report_serialization = |value: f32| progress(0.85 + value * 0.14);
     match format {
-        ExportFormat::Obj => write_obj(&mesh, &mut bytes)?,
-        ExportFormat::Stl => write_stl_binary(&mesh, &mut bytes)?,
+        ExportFormat::Obj => write_obj(&mesh, &mut bytes, &mut report_serialization)?,
+        ExportFormat::Stl => write_stl_binary(&mesh, &mut bytes, &mut report_serialization)?,
     }
+    progress(0.99);
     Ok(MeshExport {
         bytes,
         vertices: mesh.vertices.len(),
@@ -47,7 +59,11 @@ struct Mesh {
     faces: Vec<[u32; 3]>,
 }
 
-fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
+fn dual_contour(
+    scene: &Scene,
+    cell_size_mm: f32,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Mesh, String> {
     if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
         return Err("セルサイズは正の有限値（mm）で指定してください".into());
     }
@@ -81,17 +97,25 @@ fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
     };
 
     let mut field = Vec::with_capacity(node_count);
+    let mut completed = 0;
+    let sample_stride = (node_count / 100).max(1);
     for x in 0..dims[0] {
         for y in 0..dims[1] {
             for z in 0..dims[2] {
                 field.push(scene.distance(position(x, y, z)));
+                completed += 1;
+                if completed % sample_stride == 0 {
+                    progress(0.4 * completed as f32 / node_count as f32);
+                }
             }
         }
     }
+    progress(0.4);
 
     let cell_dims = [steps[0], steps[1], steps[2]];
+    let cell_count = cell_dims[0] * cell_dims[1] * cell_dims[2];
     let cell_index = |x: usize, y: usize, z: usize| (x * cell_dims[1] + y) * cell_dims[2] + z;
-    let mut cell_vertices = vec![None; cell_dims[0] * cell_dims[1] * cell_dims[2]];
+    let mut cell_vertices = vec![None; cell_count];
     let corner_offsets = [
         [0, 0, 0],
         [1, 0, 0],
@@ -118,9 +142,15 @@ fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
     ];
 
     let mut vertices = Vec::new();
+    completed = 0;
+    let vertex_stride = (cell_count / 100).max(1);
     for x in 0..cell_dims[0] {
         for y in 0..cell_dims[1] {
             for z in 0..cell_dims[2] {
+                completed += 1;
+                if completed % vertex_stride == 0 {
+                    progress(0.4 + 0.32 * completed as f32 / cell_count as f32);
+                }
                 let mut values = [0.0; 8];
                 let mut points = [[0.0; 3]; 8];
                 for c in 0..8 {
@@ -180,14 +210,35 @@ fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
             }
         }
     }
+    progress(0.72);
 
     let mut faces = Vec::new();
+    let face_scan_count = (0..3)
+        .map(|axis| {
+            let u = (axis + 1) % 3;
+            let v = (axis + 2) % 3;
+            steps[axis]
+                .saturating_mul(steps[u].saturating_sub(1))
+                .saturating_mul(steps[v].saturating_sub(1))
+        })
+        .sum::<usize>();
+    completed = 0;
+    let face_stride = (face_scan_count / 100).max(1);
     for axis in 0..3 {
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
         for a in 0..steps[axis] {
             for b in 1..steps[u] {
                 for c in 1..steps[v] {
+                    completed += 1;
+                    if completed % face_stride == 0 {
+                        let ratio = if face_scan_count == 0 {
+                            1.0
+                        } else {
+                            completed as f32 / face_scan_count as f32
+                        };
+                        progress(0.72 + 0.13 * ratio);
+                    }
                     let mut node = [0; 3];
                     node[axis] = a;
                     node[u] = b;
@@ -234,6 +285,7 @@ fn dual_contour(scene: &Scene, cell_size_mm: f32) -> Result<Mesh, String> {
             }
         }
     }
+    progress(0.85);
     if vertices.is_empty() || faces.is_empty() {
         return Err("等値面が見つかりませんでした".into());
     }
@@ -353,7 +405,10 @@ fn triangle_area2(a: u32, b: u32, c: u32, vertices: &[Vertex]) -> f32 {
     n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
 }
 
-fn write_obj(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
+fn write_obj(mesh: &Mesh, out: &mut Vec<u8>, progress: &mut dyn FnMut(f32)) -> Result<(), String> {
+    let total = mesh.vertices.len() * 2 + mesh.faces.len();
+    let stride = (total / 100).max(1);
+    let mut completed = 0;
     writeln!(out, "# dual contouring mesh").map_err(io_error)?;
     for v in &mesh.vertices {
         writeln!(
@@ -362,6 +417,10 @@ fn write_obj(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
             v.position[0], v.position[1], v.position[2]
         )
         .map_err(io_error)?;
+        completed += 1;
+        if completed % stride == 0 {
+            progress(completed as f32 / total.max(1) as f32);
+        }
     }
     for v in &mesh.vertices {
         writeln!(
@@ -370,6 +429,10 @@ fn write_obj(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
             v.normal[0], v.normal[1], v.normal[2]
         )
         .map_err(io_error)?;
+        completed += 1;
+        if completed % stride == 0 {
+            progress(completed as f32 / total.max(1) as f32);
+        }
     }
     for f in &mesh.faces {
         writeln!(
@@ -380,11 +443,20 @@ fn write_obj(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
             f[2] + 1
         )
         .map_err(io_error)?;
+        completed += 1;
+        if completed % stride == 0 {
+            progress(completed as f32 / total.max(1) as f32);
+        }
     }
+    progress(1.0);
     Ok(())
 }
 
-fn write_stl_binary(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
+fn write_stl_binary(
+    mesh: &Mesh,
+    out: &mut Vec<u8>,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(), String> {
     let triangle_count = u32::try_from(mesh.faces.len())
         .map_err(|_| "STLの三角形数がbinary STLの上限を超えています".to_owned())?;
     let mut header = [0_u8; 80];
@@ -393,7 +465,8 @@ fn write_stl_binary(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
     out.write_all(&header).map_err(io_error)?;
     out.write_all(&triangle_count.to_le_bytes())
         .map_err(io_error)?;
-    for face in &mesh.faces {
+    let stride = (mesh.faces.len() / 100).max(1);
+    for (index, face) in mesh.faces.iter().enumerate() {
         let a = mesh.vertices[face[0] as usize].position;
         let b = mesh.vertices[face[1] as usize].position;
         let c = mesh.vertices[face[2] as usize].position;
@@ -402,7 +475,11 @@ fn write_stl_binary(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
             out.write_all(&value.to_le_bytes()).map_err(io_error)?;
         }
         out.write_all(&0_u16.to_le_bytes()).map_err(io_error)?;
+        if (index + 1) % stride == 0 {
+            progress((index + 1) as f32 / mesh.faces.len() as f32);
+        }
     }
+    progress(1.0);
     Ok(())
 }
 
