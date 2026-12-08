@@ -1,8 +1,16 @@
-use rfd::FileDialog;
-use std::{fs, path::PathBuf, sync::OnceLock, time::SystemTime};
+use std::{
+    fs::{self, OpenOptions},
+    future::Future,
+    io::Write,
+    path::PathBuf,
+    sync::OnceLock,
+    time::SystemTime,
+};
+
+const DEFAULT_SCENE: &str = "// Trifolae scene\nsphere(10);\n";
 
 pub struct SceneInput {
-    path: PathBuf,
+    path: Option<PathBuf>,
     stamp: Option<(SystemTime, u64)>,
     source: String,
 }
@@ -13,23 +21,35 @@ impl SceneInput {
     }
 
     pub fn display_name(&self) -> String {
-        self.path.display().to_string()
+        self.path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "無題.rhai".to_string())
+    }
+
+    pub fn has_path(&self) -> bool {
+        self.path.is_some()
     }
 
     pub fn poll_update(&mut self) -> Result<Option<String>, String> {
-        let metadata = fs::metadata(&self.path)
-            .map_err(|error| format!("{}の状態を確認できません: {error}", self.path.display()))?;
-        let stamp = metadata
-            .modified()
-            .ok()
-            .map(|modified| (modified, metadata.len()));
-        if stamp == self.stamp {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let metadata = fs::metadata(path)
+            .map_err(|error| format!("{}の状態を確認できません: {error}", path.display()))?;
+        let stamp = (
+            metadata.modified().map_err(|error| {
+                format!("{}の更新時刻を確認できません: {error}", path.display())
+            })?,
+            metadata.len(),
+        );
+        if self.stamp == Some(stamp) {
             return Ok(None);
         }
 
-        let source = fs::read_to_string(&self.path)
-            .map_err(|error| format!("{}の読み込みに失敗: {error}", self.path.display()))?;
-        self.stamp = stamp;
+        let source = fs::read_to_string(path)
+            .map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))?;
+        self.stamp = Some(stamp);
         if source == self.source {
             return Ok(None);
         }
@@ -38,27 +58,87 @@ impl SceneInput {
     }
 }
 
-pub fn open_scene(path: Option<PathBuf>) -> Result<Option<SceneInput>, String> {
-    let path = match path {
-        Some(path) => path,
-        None => match choose_scene_file() {
-            Some(path) => path,
-            None => return Ok(None),
-        },
+pub fn open_scene(path: Option<PathBuf>) -> Result<SceneInput, String> {
+    let Some(path) = path else {
+        return Ok(SceneInput {
+            path: None,
+            stamp: None,
+            source: DEFAULT_SCENE.to_string(),
+        });
     };
+    load_scene_input(path)
+}
+
+fn load_scene_input(path: PathBuf) -> Result<SceneInput, String> {
+    let metadata = fs::metadata(&path)
+        .map_err(|error| format!("{}を監視できません: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{}はファイルではありません", path.display()));
+    }
     let source = fs::read_to_string(&path)
         .map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))?;
-    let stamp = fs::metadata(&path).ok().and_then(|metadata| {
-        metadata
-            .modified()
-            .ok()
-            .map(|modified| (modified, metadata.len()))
-    });
-    Ok(Some(SceneInput {
-        path,
-        stamp,
+    let modified = metadata
+        .modified()
+        .map_err(|error| format!("{}の更新時刻を確認できません: {error}", path.display()))?;
+    Ok(SceneInput {
+        path: Some(path),
+        stamp: Some((modified, metadata.len())),
         source,
-    }))
+    })
+}
+
+pub fn default_scene_source() -> &'static str {
+    DEFAULT_SCENE
+}
+
+pub fn choose_scene_file()
+-> impl Future<Output = Result<Option<SceneInput>, String>> + Send + 'static {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("シーンファイルを開く")
+        .add_filter("Rhai script", &["rhai"]);
+    async move {
+        let Some(file) = dialog.pick_file().await else {
+            return Ok(None);
+        };
+        load_scene_input(file.path().to_path_buf()).map(Some)
+    }
+}
+
+pub fn create_scene_file(
+    input: &SceneInput,
+) -> impl Future<Output = Result<Option<SceneInput>, String>> + Send + 'static {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("新規シーンを保存")
+        .set_file_name("scene.rhai")
+        .add_filter("Rhai script", &["rhai"]);
+    let source = input.initial_source().to_owned();
+    if let Some(directory) = input
+        .path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+    {
+        dialog = dialog.set_directory(directory);
+    }
+    async move {
+        let Some(file_handle) = dialog.save_file().await else {
+            return Ok(None);
+        };
+        let mut path = file_handle.path().to_path_buf();
+        if path.extension().is_none_or(|extension| extension != "rhai") {
+            path.set_extension("rhai");
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| format!("{}を新規作成できません: {error}", path.display()))?;
+        file.write_all(source.as_bytes())
+            .map_err(|error| format!("{}へ初期内容を書き込めません: {error}", path.display()))?;
+        load_scene_input(path).map(Some)
+    }
 }
 
 pub fn read_text(path: &std::path::Path) -> Result<String, String> {
@@ -121,14 +201,18 @@ pub fn copy_image_to_clipboard(rgba: &[u8], width: u32, height: u32) -> Result<(
     }
 }
 
-pub fn choose_export_file(input: &SceneInput, extension: &str) -> Option<PathBuf> {
+pub fn choose_export_file(
+    input: &SceneInput,
+    extension: &str,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> + Send + 'static {
     let stem = input
         .path
-        .file_stem()
+        .as_ref()
+        .and_then(|path| path.file_stem())
         .unwrap_or(std::ffi::OsStr::new("scene"))
         .to_string_lossy();
     let file_name = format!("{stem}.{extension}");
-    let mut dialog = FileDialog::new()
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_title("エクスポート先を選択")
         .set_file_name(&file_name)
         .add_filter(
@@ -137,12 +221,18 @@ pub fn choose_export_file(input: &SceneInput, extension: &str) -> Option<PathBuf
         );
     if let Some(parent) = input
         .path
-        .parent()
+        .as_ref()
+        .and_then(|path| path.parent())
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         dialog = dialog.set_directory(parent);
     }
-    dialog.save_file()
+    async move {
+        Ok(dialog
+            .save_file()
+            .await
+            .map(|file| file.path().to_path_buf()))
+    }
 }
 
 pub fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
@@ -185,11 +275,4 @@ fn resolve_japanese_fonts() -> Vec<(PathBuf, u32)> {
         }
     }
     fonts
-}
-
-fn choose_scene_file() -> Option<PathBuf> {
-    FileDialog::new()
-        .set_title("シーンファイルを選択")
-        .add_filter("Rhai script", &["rhai"])
-        .pick_file()
 }

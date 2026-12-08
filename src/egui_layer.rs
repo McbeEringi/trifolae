@@ -2,6 +2,44 @@ use std::collections::VecDeque;
 
 use crate::{Camera, CameraView, PanelActions, io};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WelcomeAction {
+    Open,
+    New,
+}
+
+pub(crate) fn show_welcome_dialog(
+    ctx: &egui::Context,
+    open: &mut bool,
+    busy: bool,
+) -> Option<WelcomeAction> {
+    if !*open {
+        return None;
+    }
+    let mut action = None;
+    egui::Modal::new(egui::Id::unique("welcome_dialog")).show(ctx, |ui| {
+        ui.set_min_width(320.0);
+        ui.heading("Trifolae");
+        ui.label("SDF + CSG scriptable CAD");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding.x = ui.text_style_height(&egui::TextStyle::Button);
+            if ui.add_enabled(!busy, egui::Button::new("開く")).clicked() {
+                action = Some(WelcomeAction::Open);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("新規作成"))
+                .clicked()
+            {
+                action = Some(WelcomeAction::New);
+            }
+        });
+        ui.add_space(8.0);
+        ui.small("Ctrl+O で開く · Ctrl+N で新規作成");
+    });
+    action
+}
+
 pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
     fps: f32,

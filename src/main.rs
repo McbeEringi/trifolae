@@ -69,6 +69,9 @@ struct State {
     logs: VecDeque<String>,
     scene_view_height: u32,
     scene_input: io::SceneInput,
+    welcome_open: bool,
+    file_dialog_busy: bool,
+    event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     scene: scene::Scene,
     current_functions: String,
     morph_started: Instant,
@@ -169,10 +172,22 @@ impl Default for Camera {
 }
 
 impl State {
-    async fn new(window: Arc<Window>, scene_input: io::SceneInput) -> Self {
+    async fn new(
+        window: Arc<Window>,
+        scene_input: io::SceneInput,
+        event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    ) -> Self {
         let size = window.inner_size();
+        let welcome_open = !scene_input.has_path();
         let source = scene_input.initial_source().to_owned();
-        let scene = rhai_scene::compile(&source).expect("compile scene");
+        let (scene, initial_scene_error) = match rhai_scene::compile(&source) {
+            Ok(scene) => (scene, None),
+            Err(error) => (
+                rhai_scene::compile(io::default_scene_source())
+                    .expect("compile built-in fallback scene"),
+                Some(error),
+            ),
+        };
         let scene_function = scene.wgsl();
         let (scene_min, scene_max) = scene.bounds();
         let scene_frame_size = (0..3)
@@ -239,6 +254,10 @@ impl State {
 
         let mut logs = VecDeque::new();
         logs.push_back("アプリケーションを起動しました".to_string());
+        if let Some(error) = initial_scene_error {
+            eprintln!("シーン記述のエラー（監視を継続し、前回表示用のシーンを表示）: {error}");
+            logs.push_back(format!("シーン記述のエラー: {error}"));
+        }
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("SDF uniforms and coordinate glyph atlas"),
@@ -350,6 +369,9 @@ impl State {
             logs,
             scene_view_height: initial_scene_view_height,
             scene_input,
+            welcome_open,
+            file_dialog_busy: false,
+            event_loop_proxy,
             scene,
             current_functions: scene_function,
             morph_started: Instant::now(),
@@ -438,6 +460,82 @@ impl State {
                 self.push_log(&format!("シーン記述のエラー: {error}"));
             }
         }
+    }
+
+    fn install_scene_input(&mut self, scene_input: io::SceneInput) {
+        self.scene_input = scene_input;
+        self.export_path = None;
+        self.welcome_open = false;
+        let message = format!("{}の監視を開始しました", self.scene_input.display_name());
+        eprintln!("{message}");
+        self.push_log(&message);
+
+        let source = self.scene_input.initial_source().to_owned();
+        let scene = match rhai_scene::compile(&source) {
+            Ok(scene) => scene,
+            Err(error) => {
+                eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
+                self.push_log(&format!("シーン記述のエラー: {error}"));
+                return;
+            }
+        };
+        let scene_function = scene.wgsl();
+        let shader_source = match shader::compose(&self.current_functions, &scene_function) {
+            Ok(source) => source,
+            Err(error) => {
+                eprintln!("WESLシェーダーの生成に失敗: {error}");
+                self.push_log(&format!("WESLシェーダーの生成に失敗: {error}"));
+                return;
+            }
+        };
+        self.pipeline = wgpu_layer::create_pipeline(
+            &self.device,
+            self.config.format,
+            &self.pipeline_layout,
+            &shader_source,
+        );
+        self.current_functions = scene_function;
+        self.scene = scene;
+        self.camera.morph = 0.0;
+        self.morph_started = Instant::now();
+        self.update_camera();
+    }
+
+    fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
+        if self.file_dialog_busy {
+            return;
+        }
+        let dialog: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<io::SceneInput>, String>> + Send>,
+        > = match action {
+            egui_layer::WelcomeAction::Open => Box::pin(io::choose_scene_file()),
+            egui_layer::WelcomeAction::New => Box::pin(io::create_scene_file(&self.scene_input)),
+        };
+        self.file_dialog_busy = true;
+        let proxy = self.event_loop_proxy.clone();
+        std::thread::spawn(move || {
+            let result = pollster::block_on(dialog);
+            let _ = proxy.send_event(UserEvent::SceneDialogFinished(result));
+        });
+    }
+
+    fn open_scene_dialog(&mut self) {
+        self.launch_scene_dialog(egui_layer::WelcomeAction::Open);
+    }
+
+    fn complete_scene_dialog(&mut self, result: Result<Option<io::SceneInput>, String>) {
+        self.file_dialog_busy = false;
+        match result {
+            Ok(Some(scene_input)) => self.install_scene_input(scene_input),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("シーンファイルの操作に失敗: {error}");
+                self.push_log(&format!("シーンファイルの操作に失敗: {error}"));
+            }
+        }
+        self.redraw_requested = true;
+        self.fps_refresh_only = false;
+        self.window.request_redraw();
     }
 
     fn compact_morph_pipeline(&mut self) {
@@ -798,6 +896,7 @@ impl State {
         let raw_input = self.egui_winit.take_egui_input(&self.window);
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
+        let mut welcome_action = None;
         let mut output = self.egui_ctx.run_ui(raw_input, |ui| {
             (scene_height_points, panel_actions) = egui_layer::show_log_panel(
                 ui,
@@ -815,7 +914,15 @@ impl State {
                     self.camera,
                 );
             }
+            welcome_action = egui_layer::show_welcome_dialog(
+                &self.egui_ctx,
+                &mut self.welcome_open,
+                self.file_dialog_busy,
+            );
         });
+        if let Some(action) = welcome_action {
+            self.launch_scene_dialog(action);
+        }
         let scene_view_height = (scene_height_points * output.pixels_per_point)
             .round()
             .clamp(1.0, self.config.height as f32) as u32;
@@ -1049,13 +1156,37 @@ impl State {
     }
 
     fn export_mesh_as(&mut self) {
+        if self.file_dialog_busy {
+            return;
+        }
         let extension = match self.export_format {
             mesh::ExportFormat::Obj => "obj",
             mesh::ExportFormat::Stl => "stl",
         };
-        if let Some(path) = io::choose_export_file(&self.scene_input, extension) {
-            self.export_mesh_to(path);
+        let dialog: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<PathBuf>, String>> + Send>,
+        > = Box::pin(io::choose_export_file(&self.scene_input, extension));
+        self.file_dialog_busy = true;
+        let proxy = self.event_loop_proxy.clone();
+        std::thread::spawn(move || {
+            let result = pollster::block_on(dialog);
+            let _ = proxy.send_event(UserEvent::ExportDialogFinished(result));
+        });
+    }
+
+    fn complete_export_dialog(&mut self, result: Result<Option<PathBuf>, String>) {
+        self.file_dialog_busy = false;
+        match result {
+            Ok(Some(path)) => self.export_mesh_to(path),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("エクスポート先を選択できません: {error}");
+                self.push_log(&format!("エクスポート先を選択できません: {error}"));
+            }
         }
+        self.redraw_requested = true;
+        self.fps_refresh_only = false;
+        self.window.request_redraw();
     }
 
     fn export_mesh_to(&mut self, path: PathBuf) {
@@ -1098,6 +1229,8 @@ fn load_scene(path: &std::path::Path) -> scene::Scene {
 }
 
 enum UserEvent {
+    SceneDialogFinished(Result<Option<io::SceneInput>, String>),
+    ExportDialogFinished(Result<Option<PathBuf>, String>),
     #[cfg(target_os = "linux")]
     WaylandPinch(f32),
     #[cfg(target_os = "linux")]
@@ -1107,7 +1240,6 @@ enum UserEvent {
 struct App {
     state: Option<State>,
     scene_input: Option<io::SceneInput>,
-    #[cfg(target_os = "linux")]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
     gesture_listener_started: bool,
@@ -1150,7 +1282,11 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         };
-        self.state = Some(pollster::block_on(State::new(window, scene_input)));
+        self.state = Some(pollster::block_on(State::new(
+            window,
+            scene_input,
+            self.event_loop_proxy.clone(),
+        )));
         #[cfg(target_os = "linux")]
         if !self.theme_listener_started {
             let proxy = self.event_loop_proxy.clone();
@@ -1282,6 +1418,14 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         "e" | "E" if !shift => {
                             state.export_mesh();
+                            true
+                        }
+                        "o" | "O" if !shift => {
+                            state.open_scene_dialog();
+                            true
+                        }
+                        "n" | "N" if !shift => {
+                            state.launch_scene_dialog(egui_layer::WelcomeAction::New);
                             true
                         }
                         "p" | "P" if !shift => {
@@ -1577,20 +1721,31 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        #[cfg(target_os = "linux")]
-        {
-            let Some(state) = &mut self.state else {
-                return;
-            };
-            match event {
-                UserEvent::WaylandPinch(change) if change.is_finite() => {
+        match event {
+            UserEvent::SceneDialogFinished(result) => {
+                if let Some(state) = &mut self.state {
+                    state.complete_scene_dialog(result);
+                }
+            }
+            UserEvent::ExportDialogFinished(result) => {
+                if let Some(state) = &mut self.state {
+                    state.complete_export_dialog(result);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            UserEvent::WaylandPinch(change) if change.is_finite() => {
+                if let Some(state) = &mut self.state {
                     state.zoom_by_log(-(change * 0.25).clamp(-0.25, 0.25));
                     state.redraw_requested = true;
                     state.fps_refresh_only = false;
                     state.window.request_redraw();
                 }
-                UserEvent::WaylandPinch(_) => {}
-                UserEvent::ThemeChanged(scheme) => {
+            }
+            #[cfg(target_os = "linux")]
+            UserEvent::WaylandPinch(_) => {}
+            #[cfg(target_os = "linux")]
+            UserEvent::ThemeChanged(scheme) => {
+                if let Some(state) = &mut self.state {
                     let theme = match scheme {
                         desktop_theme::Scheme::Light => egui::Theme::Light,
                         desktop_theme::Scheme::Dark => egui::Theme::Dark,
@@ -1604,8 +1759,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        match event {}
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1812,8 +1965,7 @@ fn main() {
         return;
     }
     let scene_input = match io::open_scene(scene_arg) {
-        Ok(Some(file)) => file,
-        Ok(None) => return,
+        Ok(file) => file,
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);
@@ -1825,7 +1977,6 @@ fn main() {
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
-        #[cfg(target_os = "linux")]
         event_loop_proxy: event_loop.create_proxy(),
         #[cfg(target_os = "linux")]
         gesture_listener_started: false,
