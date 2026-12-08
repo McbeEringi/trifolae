@@ -1,4 +1,7 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use crate::scene::Scene;
 
@@ -11,6 +14,7 @@ pub enum ExportFormat {
     Stl,
 }
 const MAX_GRID_NODES: usize = 8_000_000;
+const PARALLEL_THRESHOLD: usize = 16_384;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -59,6 +63,106 @@ struct Mesh {
     faces: Vec<[u32; 3]>,
 }
 
+fn parallel_chunks_mut<T, F, P>(values: &mut [T], work: F, mut report: P) -> Result<(), String>
+where
+    T: Send,
+    F: Fn(usize, &mut [T], &AtomicUsize) + Sync,
+    P: FnMut(usize),
+{
+    let total = values.len();
+    let worker_count = if total < PARALLEL_THRESHOLD {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(total.max(1))
+    };
+    if worker_count == 1 {
+        work(0, values, &AtomicUsize::new(0));
+        report(total);
+        return Ok(());
+    }
+    let chunk_size = total.div_ceil(worker_count);
+    let completed = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk_index, chunk) in values.chunks_mut(chunk_size).enumerate() {
+            let work = &work;
+            let completed = &completed;
+            let start = chunk_index * chunk_size;
+            handles.push(scope.spawn(move || work(start, chunk, completed)));
+        }
+        report(0);
+        let mut last_reported = 0;
+        while completed.load(Ordering::Relaxed) < total {
+            let done = completed.load(Ordering::Relaxed).min(total);
+            if done > last_reported {
+                report(done);
+                last_reported = done;
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| "メッシュ生成ワーカーが異常終了しました".to_owned())?;
+        }
+        report(total);
+        Ok(())
+    })
+}
+
+fn parallel_map_ranges<R, F, P>(count: usize, work: F, mut report: P) -> Result<Vec<R>, String>
+where
+    R: Send,
+    F: Fn(usize, usize, &AtomicUsize) -> Vec<R> + Sync,
+    P: FnMut(usize),
+{
+    let worker_count = if count < PARALLEL_THRESHOLD {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(count.max(1))
+    };
+    if worker_count == 1 {
+        let result = work(0, count, &AtomicUsize::new(0));
+        report(count);
+        return Ok(result);
+    }
+    let chunk_size = count.div_ceil(worker_count);
+    let completed = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for start in (0..count).step_by(chunk_size) {
+            let end = (start + chunk_size).min(count);
+            let work = &work;
+            let completed = &completed;
+            handles.push(scope.spawn(move || work(start, end, completed)));
+        }
+        report(0);
+        let mut last_reported = 0;
+        while completed.load(Ordering::Relaxed) < count {
+            let done = completed.load(Ordering::Relaxed).min(count);
+            if done > last_reported {
+                report(done);
+                last_reported = done;
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+        let mut results = Vec::new();
+        for handle in handles {
+            results.extend(
+                handle
+                    .join()
+                    .map_err(|_| "メッシュ生成ワーカーが異常終了しました".to_owned())?,
+            );
+        }
+        report(count);
+        Ok(results)
+    })
+}
+
 fn dual_contour(
     scene: &Scene,
     cell_size_mm: f32,
@@ -96,20 +200,27 @@ fn dual_contour(
         ]
     };
 
-    let mut field = Vec::with_capacity(node_count);
-    let mut completed = 0;
-    let sample_stride = (node_count / 100).max(1);
-    for x in 0..dims[0] {
-        for y in 0..dims[1] {
-            for z in 0..dims[2] {
-                field.push(scene.distance(position(x, y, z)));
-                completed += 1;
-                if completed % sample_stride == 0 {
-                    progress(0.4 * completed as f32 / node_count as f32);
+    let mut field = vec![0.0; node_count];
+    parallel_chunks_mut(
+        &mut field,
+        |start, values, completed| {
+            for (offset, value) in values.iter_mut().enumerate() {
+                let linear = start + offset;
+                let z = linear % dims[2];
+                let y = (linear / dims[2]) % dims[1];
+                let x = linear / (dims[1] * dims[2]);
+                *value = scene.distance(position(x, y, z));
+                if offset % 256 == 255 {
+                    completed.fetch_add(256, Ordering::Relaxed);
                 }
             }
-        }
-    }
+            let remainder = values.len() % 256;
+            if remainder != 0 {
+                completed.fetch_add(remainder, Ordering::Relaxed);
+            }
+        },
+        |done| progress(0.4 * done as f32 / node_count as f32),
+    )?;
     progress(0.4);
 
     let cell_dims = [steps[0], steps[1], steps[2]];
@@ -141,15 +252,16 @@ fn dual_contour(
         [3, 7],
     ];
 
-    let mut vertices = Vec::new();
-    completed = 0;
-    let vertex_stride = (cell_count / 100).max(1);
-    for x in 0..cell_dims[0] {
-        for y in 0..cell_dims[1] {
-            for z in 0..cell_dims[2] {
-                completed += 1;
-                if completed % vertex_stride == 0 {
-                    progress(0.4 + 0.32 * completed as f32 / cell_count as f32);
+    let vertices_by_cell = parallel_map_ranges(
+        cell_count,
+        |start, end, completed| {
+            let mut found = Vec::new();
+            for linear in start..end {
+                let z = linear % cell_dims[2];
+                let y = (linear / cell_dims[2]) % cell_dims[1];
+                let x = linear / (cell_dims[1] * cell_dims[2]);
+                if (linear - start) % 256 == 255 {
+                    completed.fetch_add(256, Ordering::Relaxed);
                 }
                 let mut values = [0.0; 8];
                 let mut points = [[0.0; 3]; 8];
@@ -201,14 +313,27 @@ fn dual_contour(
                     spacing.into_iter().fold(f32::INFINITY, f32::min),
                 );
                 let normal = scene.gradient(vertex);
-                let idx = vertices.len() as u32;
-                vertices.push(Vertex {
-                    position: vertex,
-                    normal,
-                });
-                cell_vertices[cell_index(x, y, z)] = Some(idx);
+                found.push((
+                    linear,
+                    Vertex {
+                        position: vertex,
+                        normal,
+                    },
+                ));
             }
-        }
+            let tail = (end - start) % 256;
+            if tail != 0 {
+                completed.fetch_add(tail, Ordering::Relaxed);
+            }
+            found
+        },
+        |done| progress(0.4 + 0.32 * done as f32 / cell_count.max(1) as f32),
+    )?;
+    let mut vertices = Vec::with_capacity(vertices_by_cell.len());
+    for (linear, vertex) in vertices_by_cell {
+        let idx = vertices.len() as u32;
+        vertices.push(vertex);
+        cell_vertices[linear] = Some(idx);
     }
     progress(0.72);
 
@@ -222,8 +347,8 @@ fn dual_contour(
                 .saturating_mul(steps[v].saturating_sub(1))
         })
         .sum::<usize>();
-    completed = 0;
     let face_stride = (face_scan_count / 100).max(1);
+    let mut completed = 0;
     for axis in 0..3 {
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
