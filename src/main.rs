@@ -102,6 +102,7 @@ struct State {
     next_fps_update_at: Instant,
     fps: f32,
     fps_limit: u32,
+    render_resolution_divisor: u32,
     export_format: mesh::ExportFormat,
     export_path: Option<PathBuf>,
     next_frame_at: Instant,
@@ -139,6 +140,7 @@ pub(crate) enum CameraView {
 pub(crate) struct PanelActions {
     pub(crate) reset_camera: bool,
     pub(crate) fps_limit: Option<u32>,
+    pub(crate) render_resolution_divisor: Option<u32>,
     pub(crate) fov_degrees: Option<f32>,
     pub(crate) orthographic: Option<bool>,
     pub(crate) show_guides: Option<bool>,
@@ -402,6 +404,7 @@ impl State {
             next_fps_update_at: Instant::now() + Duration::from_millis(250),
             fps: 0.0,
             fps_limit: 60,
+            render_resolution_divisor: 1,
             export_format: mesh::ExportFormat::Stl,
             export_path: None,
             next_frame_at: Instant::now(),
@@ -556,13 +559,15 @@ impl State {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.recreate_frame_targets(width, self.scene_view_height.min(height).max(1));
+        let scene_height = self.scene_view_height.min(height).max(1);
+        self.recreate_frame_targets(width, scene_height);
+        let (render_width, render_height) = self.render_dimensions(width, scene_height);
         self.queue.write_buffer(
             &self.resolution,
             0,
             &wgpu_layer::camera_bytes(
-                width,
-                self.scene_view_height.min(height).max(1),
+                render_width,
+                render_height,
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
@@ -574,12 +579,16 @@ impl State {
     }
 
     fn update_camera(&mut self) {
+        let (render_width, render_height) = self.render_dimensions(
+            self.config.width,
+            self.scene_view_height.min(self.config.height).max(1),
+        );
         self.queue.write_buffer(
             &self.resolution,
             0,
             &wgpu_layer::camera_bytes(
-                self.config.width,
-                self.scene_view_height.min(self.config.height).max(1),
+                render_width,
+                render_height,
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
@@ -591,11 +600,12 @@ impl State {
     }
 
     fn recreate_frame_targets(&mut self, width: u32, height: u32) {
+        let (render_width, render_height) = self.render_dimensions(width, height);
         self.frame_targets = wgpu_layer::SceneFrameTargets::new(
             &self.device,
             &self.queue,
-            width,
-            height,
+            render_width,
+            render_height,
             self.config.format,
             &self.scene_bind_group_layout,
             &self.present_bind_group_layout,
@@ -605,23 +615,30 @@ impl State {
         );
     }
 
+    fn render_dimensions(&self, width: u32, height: u32) -> (u32, u32) {
+        let divisor = self.render_resolution_divisor.max(1);
+        (
+            width.div_ceil(divisor).max(1),
+            height.div_ceil(divisor).max(1),
+        )
+    }
+
     fn capture_viewport_to_clipboard(&mut self) {
         let texture = self.frame_targets.last_texture();
+        let (width, height) = self.render_dimensions(
+            self.config.width,
+            self.scene_view_height.min(self.config.height).max(1),
+        );
         match capture::read_texture_rgba(
             &self.device,
             &self.queue,
             texture,
-            self.config.width,
-            self.scene_view_height.min(self.config.height).max(1),
+            width,
+            height,
             self.config.format,
         )
-        .and_then(|rgba| {
-            io::copy_image_to_clipboard(
-                &rgba,
-                self.config.width,
-                self.scene_view_height.min(self.config.height).max(1),
-            )
-        }) {
+        .and_then(|rgba| io::copy_image_to_clipboard(&rgba, width, height))
+        {
             Ok(()) => self.push_log("3Dビューをクリップボードへコピーしました"),
             Err(error) => {
                 eprintln!("キャプチャに失敗: {error}");
@@ -902,6 +919,7 @@ impl State {
                 ui,
                 self.fps,
                 self.fps_limit,
+                self.render_resolution_divisor,
                 &self.logs,
                 self.camera,
                 self.show_guides,
@@ -942,6 +960,16 @@ impl State {
             self.next_frame_at = Instant::now();
             self.redraw_requested = true;
         }
+        if let Some(divisor) = panel_actions.render_resolution_divisor {
+            if self.render_resolution_divisor != divisor {
+                self.render_resolution_divisor = divisor;
+                self.recreate_frame_targets(
+                    self.config.width,
+                    self.scene_view_height.min(self.config.height).max(1),
+                );
+                self.update_camera();
+            }
+        }
         if let Some(fov_degrees) = panel_actions.fov_degrees {
             self.set_fov_degrees(fov_degrees);
         }
@@ -960,12 +988,17 @@ impl State {
         if let Some(format) = panel_actions.export_format {
             self.export_format = format;
         }
+        let (render_width, render_height) = self.render_dimensions(
+            self.config.width,
+            self.scene_view_height.min(self.config.height).max(1),
+        );
+        let scene_output_height = self.scene_view_height.min(self.config.height).max(1);
         self.queue.write_buffer(
             &self.resolution,
             0,
             &wgpu_layer::camera_bytes(
-                self.config.width,
-                self.scene_view_height.min(self.config.height).max(1),
+                render_width,
+                render_height,
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
@@ -1022,12 +1055,12 @@ impl State {
             pass.set_viewport(
                 0.0,
                 0.0,
-                self.config.width as f32,
-                self.scene_view_height as f32,
+                render_width as f32,
+                render_height as f32,
                 0.0,
                 1.0,
             );
-            pass.set_scissor_rect(0, 0, self.config.width, self.scene_view_height);
+            pass.set_scissor_rect(0, 0, render_width, render_height);
             pass.draw(0..3, 0..1);
             if !self.fps_refresh_only {
                 self.wgpu_frames += 1;
@@ -1053,6 +1086,15 @@ impl State {
             });
             pass.set_pipeline(&self.present_pipeline);
             pass.set_bind_group(0, self.frame_targets.present_bind_group(), &[]);
+            pass.set_viewport(
+                0.0,
+                0.0,
+                self.config.width as f32,
+                scene_output_height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(0, 0, self.config.width, scene_output_height);
             pass.draw(0..3, 0..1);
         }
         {

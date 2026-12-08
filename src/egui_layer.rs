@@ -44,6 +44,7 @@ pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
     fps: f32,
     fps_limit: u32,
+    render_resolution_divisor: u32,
     logs: &VecDeque<String>,
     camera: Camera,
     show_guides: bool,
@@ -55,6 +56,7 @@ pub(crate) fn show_log_panel(
     let mut guides = show_guides;
     let mut orthographic = camera.orthographic;
     let mut fps_limit = fps_limit as i32;
+    let mut render_resolution_divisor = render_resolution_divisor as i32;
     let export_format_before = export_format;
     let mut export_format = export_format;
     let panel = egui::Panel::bottom("log_panel")
@@ -89,6 +91,16 @@ pub(crate) fn show_log_panel(
                 );
                 if fps_slider.changed() {
                     actions.fps_limit = Some(fps_limit as u32);
+                }
+                ui.separator();
+                let resolution_slider = ui.add_sized(
+                    [190.0, ui.spacing().interact_size.y],
+                    egui::Slider::new(&mut render_resolution_divisor, 1..=4)
+                        .custom_formatter(|value, _| format!("1/{value:.0}"))
+                        .text("描画解像度"),
+                );
+                if resolution_slider.changed() {
+                    actions.render_resolution_divisor = Some(render_resolution_divisor as u32);
                 }
                 ui.separator();
                 egui::ComboBox::from_id_salt("export_format")

@@ -88,10 +88,16 @@ impl SceneFrameTargets {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scene frame presentation binding"),
                 layout: present_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[index]),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&views[index]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
             })
         });
 
@@ -156,16 +162,24 @@ pub(crate) fn create_present_pipeline(
 ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("scene presentation layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("scene presentation pipeline layout"),
@@ -177,22 +191,26 @@ pub(crate) fn create_present_pipeline(
         source: wgpu::ShaderSource::Wgsl(
             r#"
 @group(0) @binding(0) var source_image: texture_2d<f32>;
+@group(0) @binding(1) var source_sampler: sampler;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
 
 @vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     let x = f32((index << 1u) & 2u);
     let y = f32(index & 2u);
-    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    var output: VertexOutput;
+    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    output.uv = vec2<f32>(x, y);
+    return output;
 }
 
 @fragment
-fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
-    let coordinate = vec2<u32>(pixel.xy);
-    let dimensions = textureDimensions(source_image);
-    if coordinate.x >= dimensions.x || coordinate.y >= dimensions.y {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    return textureLoad(source_image, vec2<i32>(coordinate), 0);
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSample(source_image, source_sampler, input.uv);
 }
 "#
             .into(),
