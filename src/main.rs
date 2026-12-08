@@ -1279,19 +1279,34 @@ impl State {
         self.push_log(&format!("{label}のメッシュ生成を開始しました"));
         std::thread::spawn(move || {
             let worker_progress = progress.clone();
-            let result = mesh::export_mesh_with_progress(
-                &scene,
-                mesh::DEFAULT_CELL_SIZE_MM,
-                format,
-                &mut |value| {
-                    let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
-                    worker_progress.store(thousandths, Ordering::Relaxed);
-                },
-            )
-            .and_then(|export| {
-                io::save_binary(&path, &export.bytes)?;
-                Ok((export.vertices, export.faces))
-            });
+            let mut report_progress = |value: f32| {
+                let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
+                worker_progress.store(thousandths, Ordering::Relaxed);
+            };
+            let result = match format {
+                mesh::ExportFormat::Stl => {
+                    io::create_binary_output(&path).and_then(|mut output| {
+                        let summary = mesh::export_stl_to_writer(
+                            &scene,
+                            mesh::DEFAULT_CELL_SIZE_MM,
+                            &mut output,
+                            &mut report_progress,
+                        )?;
+                        output.finish()?;
+                        Ok((summary.vertices, summary.faces))
+                    })
+                }
+                mesh::ExportFormat::Obj => mesh::export_mesh_with_progress(
+                    &scene,
+                    mesh::DEFAULT_CELL_SIZE_MM,
+                    format,
+                    &mut report_progress,
+                )
+                .and_then(|export| {
+                    io::save_binary(&path, &export.bytes)?;
+                    Ok((export.vertices, export.faces))
+                }),
+            };
             if result.is_ok() {
                 progress.store(1000, Ordering::Relaxed);
             }
@@ -2091,17 +2106,24 @@ fn main() {
             mesh::ExportFormat::Stl => ("stl", "binary STL"),
         };
         let scene = load_scene(&cli_scene_path);
-        match mesh::export_mesh(&scene, cell_size_mm, format) {
-            Ok(export) => {
-                let path = PathBuf::from(format!("scene.{extension}"));
-                if let Err(error) = io::save_binary(&path, &export.bytes) {
-                    eprintln!("mesh export failed: {error}");
-                    std::process::exit(1);
-                }
-                println!(
-                    "scene.{extension} ({label}): {} vertices, {} triangles",
-                    export.vertices, export.faces
-                );
+        let path = PathBuf::from(format!("scene.{extension}"));
+        let result = match format {
+            mesh::ExportFormat::Stl => io::create_binary_output(&path).and_then(|mut output| {
+                let summary =
+                    mesh::export_stl_to_writer(&scene, cell_size_mm, &mut output, &mut |_| {})?;
+                output.finish()?;
+                Ok((summary.vertices, summary.faces))
+            }),
+            mesh::ExportFormat::Obj => {
+                mesh::export_mesh(&scene, cell_size_mm, format).and_then(|export| {
+                    io::save_binary(&path, &export.bytes)?;
+                    Ok((export.vertices, export.faces))
+                })
+            }
+        };
+        match result {
+            Ok((vertices, faces)) => {
+                println!("scene.{extension} ({label}): {vertices} vertices, {faces} triangles")
             }
             Err(error) => {
                 eprintln!("mesh export failed: {error}");

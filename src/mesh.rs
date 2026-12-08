@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::collections::HashMap;
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -13,9 +14,8 @@ pub enum ExportFormat {
     #[default]
     Stl,
 }
-const MAX_GRID_NODES: usize = 8_000_000;
 const PARALLEL_THRESHOLD: usize = 16_384;
-const OCTREE_LEAF_CELLS: usize = 4;
+const OCTREE_LEAF_CELLS: usize = 8;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -25,6 +25,11 @@ struct Vertex {
 
 pub struct MeshExport {
     pub bytes: Vec<u8>,
+    pub vertices: usize,
+    pub faces: usize,
+}
+
+pub struct MeshExportSummary {
     pub vertices: usize,
     pub faces: usize,
 }
@@ -44,19 +49,35 @@ pub fn export_mesh_with_progress(
     progress: &mut dyn FnMut(f32),
 ) -> Result<MeshExport, String> {
     progress(0.0);
+    if format == ExportFormat::Stl {
+        let mut writer = Cursor::new(Vec::new());
+        let summary = export_stl_to_writer(scene, cell_size_mm, &mut writer, progress)?;
+        return Ok(MeshExport {
+            bytes: writer.into_inner(),
+            vertices: summary.vertices,
+            faces: summary.faces,
+        });
+    }
+
     let mesh = dual_contour(scene, cell_size_mm, &mut |value| progress(value * 0.85))?;
     let mut bytes = Vec::new();
     let mut report_serialization = |value: f32| progress(0.85 + value * 0.14);
-    match format {
-        ExportFormat::Obj => write_obj(&mesh, &mut bytes, &mut report_serialization)?,
-        ExportFormat::Stl => write_stl_binary(&mesh, &mut bytes, &mut report_serialization)?,
-    }
+    write_obj(&mesh, &mut bytes, &mut report_serialization)?;
     progress(0.99);
     Ok(MeshExport {
         bytes,
         vertices: mesh.vertices.len(),
         faces: mesh.faces.len(),
     })
+}
+
+pub fn export_stl_to_writer<W: Write + Seek>(
+    scene: &Scene,
+    cell_size_mm: f32,
+    writer: &mut W,
+    progress: &mut dyn FnMut(f32),
+) -> Result<MeshExportSummary, String> {
+    stream_stl(scene, cell_size_mm, writer, progress)
 }
 
 struct Mesh {
@@ -68,6 +89,350 @@ struct Mesh {
 struct GridRegion {
     min: [usize; 3],
     max: [usize; 3],
+}
+
+struct TileStl {
+    bytes: Vec<u8>,
+    vertices: usize,
+    faces: usize,
+}
+
+fn stream_stl<W: Write + Seek>(
+    scene: &Scene,
+    cell_size_mm: f32,
+    writer: &mut W,
+    progress: &mut dyn FnMut(f32),
+) -> Result<MeshExportSummary, String> {
+    progress(0.0);
+    if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
+        return Err("セルサイズは正の有限値（mm）で指定してください".into());
+    }
+    let (mut min, mut max) = scene.bounds();
+    let padding = cell_size_mm * 2.0;
+    for axis in 0..3 {
+        min[axis] -= padding;
+        max[axis] += padding;
+    }
+    let mut steps = [0usize; 3];
+    for axis in 0..3 {
+        let count = ((max[axis] - min[axis]) / cell_size_mm).ceil().max(1.0);
+        if !count.is_finite() || count >= usize::MAX as f32 {
+            return Err("指定したセルサイズでは格子の寸法が大きすぎます".into());
+        }
+        steps[axis] = count as usize;
+    }
+    let spacing =
+        std::array::from_fn::<_, 3, _>(|axis| (max[axis] - min[axis]) / steps[axis] as f32);
+    let lipschitz = scene.distance_lipschitz_bound() * 1.001 + 1.0e-4;
+    let mut active_regions = Vec::new();
+    if lipschitz.is_finite() && lipschitz > 0.0 {
+        classify_grid_region(
+            scene,
+            min,
+            spacing,
+            lipschitz,
+            GridRegion {
+                min: [0; 3],
+                max: steps,
+            },
+            &mut active_regions,
+        );
+    } else {
+        active_regions.push(GridRegion {
+            min: [0; 3],
+            max: steps,
+        });
+    }
+    if active_regions.is_empty() {
+        return Err("等値面が見つかりませんでした".into());
+    }
+
+    let mut header = [0_u8; 80];
+    let description = b"Trifolae binary STL";
+    header[..description.len()].copy_from_slice(description);
+    writer.write_all(&header).map_err(io_error)?;
+    writer.write_all(&0_u32.to_le_bytes()).map_err(io_error)?;
+
+    let worker_count = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(active_regions.len().max(1));
+    let (sender, receiver) =
+        std::sync::mpsc::sync_channel::<Result<TileStl, String>>(worker_count * 2);
+    let mut total_vertices = 0usize;
+    let mut total_faces = 0usize;
+    let mut first_error = None;
+    let tile_count = active_regions.len();
+    thread::scope(|scope| {
+        for worker in 0..worker_count {
+            let sender = sender.clone();
+            let regions = &active_regions;
+            scope.spawn(move || {
+                for tile_index in (worker..regions.len()).step_by(worker_count) {
+                    let result = build_stl_tile(scene, min, spacing, steps, regions[tile_index]);
+                    if sender.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        for completed in 0..tile_count {
+            match receiver.recv() {
+                Ok(Ok(tile)) => {
+                    total_vertices = total_vertices.saturating_add(tile.vertices);
+                    total_faces = total_faces.saturating_add(tile.faces);
+                    if first_error.is_none() {
+                        if let Err(error) = writer.write_all(&tile.bytes) {
+                            first_error = Some(error.to_string());
+                        }
+                    }
+                }
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error =
+                            Some(format!("メッシュ生成ワーカーを受信できません: {error}"));
+                    }
+                    break;
+                }
+            }
+            progress(0.05 + 0.9 * (completed + 1) as f32 / tile_count as f32);
+        }
+    });
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    if total_vertices == 0 || total_faces == 0 {
+        return Err("等値面が見つかりませんでした".into());
+    }
+    let triangle_count = u32::try_from(total_faces)
+        .map_err(|_| "STLの三角形数がbinary STLの上限を超えています".to_owned())?;
+    writer.seek(SeekFrom::Start(80)).map_err(io_error)?;
+    writer
+        .write_all(&triangle_count.to_le_bytes())
+        .map_err(io_error)?;
+    writer.seek(SeekFrom::End(0)).map_err(io_error)?;
+    writer.flush().map_err(io_error)?;
+    progress(0.99);
+    Ok(MeshExportSummary {
+        vertices: total_vertices,
+        faces: total_faces,
+    })
+}
+
+fn build_stl_tile(
+    scene: &Scene,
+    origin: [f32; 3],
+    spacing: [f32; 3],
+    steps: [usize; 3],
+    region: GridRegion,
+) -> Result<TileStl, String> {
+    let cell_min = region.min;
+    let cell_max = std::array::from_fn::<_, 3, _>(|axis| (region.max[axis] + 1).min(steps[axis]));
+    let cell_dims = std::array::from_fn::<_, 3, _>(|axis| cell_max[axis] - cell_min[axis]);
+    let node_dims = cell_dims.map(|size| size + 1);
+    let node_count = node_dims[0]
+        .checked_mul(node_dims[1])
+        .and_then(|count| count.checked_mul(node_dims[2]))
+        .ok_or_else(|| "STLタイルの格子が大きすぎます".to_owned())?;
+    let cell_count = cell_dims[0]
+        .checked_mul(cell_dims[1])
+        .and_then(|count| count.checked_mul(cell_dims[2]))
+        .ok_or_else(|| "STLタイルのセル数が大きすぎます".to_owned())?;
+    let node_index = |x: usize, y: usize, z: usize| (x * node_dims[1] + y) * node_dims[2] + z;
+    let cell_index = |x: usize, y: usize, z: usize| (x * cell_dims[1] + y) * cell_dims[2] + z;
+    let position = |x: usize, y: usize, z: usize| {
+        [
+            origin[0] + x as f32 * spacing[0],
+            origin[1] + y as f32 * spacing[1],
+            origin[2] + z as f32 * spacing[2],
+        ]
+    };
+
+    let mut field = Vec::new();
+    field
+        .try_reserve_exact(node_count)
+        .map_err(|error| format!("STLタイルの格子を確保できません: {error}"))?;
+    for x in 0..node_dims[0] {
+        for y in 0..node_dims[1] {
+            for z in 0..node_dims[2] {
+                field.push(scene.distance(position(
+                    cell_min[0] + x,
+                    cell_min[1] + y,
+                    cell_min[2] + z,
+                )));
+            }
+        }
+    }
+
+    let corner_offsets = [
+        [0, 0, 0],
+        [1, 0, 0],
+        [0, 1, 0],
+        [1, 1, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [0, 1, 1],
+        [1, 1, 1],
+    ];
+    let edge_corners = [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+        [6, 7],
+        [0, 2],
+        [1, 3],
+        [4, 6],
+        [5, 7],
+        [0, 4],
+        [1, 5],
+        [2, 6],
+        [3, 7],
+    ];
+    let mut cell_vertices = vec![None::<[f32; 3]>; cell_count];
+    let mut core_vertices = 0usize;
+    for x in 0..cell_dims[0] {
+        for y in 0..cell_dims[1] {
+            for z in 0..cell_dims[2] {
+                let mut values = [0.0; 8];
+                let mut points = [[0.0; 3]; 8];
+                for corner in 0..8 {
+                    let q = [
+                        x + corner_offsets[corner][0],
+                        y + corner_offsets[corner][1],
+                        z + corner_offsets[corner][2],
+                    ];
+                    points[corner] =
+                        position(cell_min[0] + q[0], cell_min[1] + q[1], cell_min[2] + q[2]);
+                    values[corner] = field[node_index(q[0], q[1], q[2])];
+                }
+                let mut intersections = Vec::new();
+                for [a, b] in edge_corners {
+                    if (values[a] <= 0.0) == (values[b] <= 0.0) {
+                        continue;
+                    }
+                    let point = refine_edge_root(scene, points[a], points[b], values[a]);
+                    intersections.push((point, scene.gradient(point)));
+                }
+                if intersections.is_empty() {
+                    continue;
+                }
+                let global = [cell_min[0] + x, cell_min[1] + y, cell_min[2] + z];
+                let center = std::array::from_fn::<_, 3, _>(|axis| {
+                    origin[axis] + (global[axis] as f32 + 0.5) * spacing[axis]
+                });
+                let mut vertex = solve_qef(&intersections, center);
+                let lower = position(global[0], global[1], global[2]);
+                let upper = [
+                    lower[0] + spacing[0],
+                    lower[1] + spacing[1],
+                    lower[2] + spacing[2],
+                ];
+                for axis in 0..3 {
+                    vertex[axis] = vertex[axis].clamp(lower[axis], upper[axis]);
+                }
+                project_to_surface(
+                    scene,
+                    &mut vertex,
+                    lower,
+                    upper,
+                    spacing.into_iter().fold(f32::INFINITY, f32::min),
+                );
+                let local_index = cell_index(x, y, z);
+                cell_vertices[local_index] = Some(vertex);
+                if x < region.max[0] - cell_min[0]
+                    && y < region.max[1] - cell_min[1]
+                    && z < region.max[2] - cell_min[2]
+                {
+                    core_vertices += 1;
+                }
+            }
+        }
+    }
+
+    let mut output = TileStl {
+        bytes: Vec::new(),
+        vertices: core_vertices,
+        faces: 0,
+    };
+    // Each core cell owns the three positive-facing primal edges. The +1 cell halo
+    // supplies the neighboring dual-contouring vertices for those edges.
+    for x in 0..(region.max[0] - region.min[0]) {
+        for y in 0..(region.max[1] - region.min[1]) {
+            for z in 0..(region.max[2] - region.min[2]) {
+                let core = [x, y, z];
+                for axis in 0..3 {
+                    let u = (axis + 1) % 3;
+                    let v = (axis + 2) % 3;
+                    let mut node = core;
+                    node[u] += 1;
+                    node[v] += 1;
+                    let global_node = [
+                        cell_min[0] + node[0],
+                        cell_min[1] + node[1],
+                        cell_min[2] + node[2],
+                    ];
+                    if global_node[u] >= steps[u] || global_node[v] >= steps[v] {
+                        continue;
+                    }
+                    let mut next = node;
+                    next[axis] += 1;
+                    let d0 = field[node_index(node[0], node[1], node[2])];
+                    let d1 = field[node_index(next[0], next[1], next[2])];
+                    if (d0 <= 0.0) == (d1 <= 0.0) {
+                        continue;
+                    }
+                    let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
+                    let mut quad = [[0.0; 3]; 4];
+                    let mut valid = true;
+                    for (i, (du, dv)) in offsets.into_iter().enumerate() {
+                        let mut adjacent = node;
+                        adjacent[u] = (node[u] as isize + du) as usize;
+                        adjacent[v] = (node[v] as isize + dv) as usize;
+                        if adjacent
+                            .iter()
+                            .zip(cell_dims)
+                            .any(|(&coordinate, dimension)| coordinate >= dimension)
+                        {
+                            valid = false;
+                            break;
+                        }
+                        let Some(vertex) =
+                            cell_vertices[cell_index(adjacent[0], adjacent[1], adjacent[2])]
+                        else {
+                            valid = false;
+                            break;
+                        };
+                        quad[i] = vertex;
+                    }
+                    if !valid {
+                        continue;
+                    }
+                    if d0 > 0.0 {
+                        quad.swap(1, 3);
+                    }
+                    let area_02 = triangle_area2_positions(quad[0], quad[1], quad[2])
+                        .min(triangle_area2_positions(quad[0], quad[2], quad[3]));
+                    let area_13 = triangle_area2_positions(quad[0], quad[1], quad[3])
+                        .min(triangle_area2_positions(quad[1], quad[2], quad[3]));
+                    let triangles = if area_13 > area_02 {
+                        [[quad[0], quad[1], quad[3]], [quad[1], quad[2], quad[3]]]
+                    } else {
+                        [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]]
+                    };
+                    for triangle in triangles {
+                        write_stl_triangle(&mut output.bytes, triangle).map_err(io_error)?;
+                        output.faces += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(output)
 }
 
 fn parallel_chunks_mut<T, F, P>(values: &mut [T], work: F, mut report: P) -> Result<(), String>
@@ -176,7 +541,6 @@ fn classify_grid_region(
     spacing: [f32; 3],
     lipschitz: f32,
     region: GridRegion,
-    empty_regions: &mut Vec<(GridRegion, f32)>,
     active_regions: &mut Vec<GridRegion>,
 ) {
     let center_index =
@@ -191,7 +555,6 @@ fn classify_grid_region(
     // A Lipschitz bound certifies that no zero crossing exists inside this block.
     let safe_margin = lipschitz * radius + 1.0e-4;
     if distance.abs() > safe_margin {
-        empty_regions.push((region, distance.signum()));
         return;
     }
 
@@ -212,15 +575,7 @@ fn classify_grid_region(
                 child.min[axis] = mid;
             }
         }
-        classify_grid_region(
-            scene,
-            origin,
-            spacing,
-            lipschitz,
-            child,
-            empty_regions,
-            active_regions,
-        );
+        classify_grid_region(scene, origin, spacing, lipschitz, child, active_regions);
     }
 }
 
@@ -238,20 +593,23 @@ fn dual_contour(
         min[a] -= padding;
         max[a] += padding;
     }
-    let steps = std::array::from_fn::<_, 3, _>(|a| {
-        ((max[a] - min[a]) / cell_size_mm).ceil().max(1.0) as usize
-    });
-    let dims = [steps[0] + 1, steps[1] + 1, steps[2] + 1];
+    let mut steps = [0usize; 3];
+    let mut dims = [0usize; 3];
+    for axis in 0..3 {
+        let count = ((max[axis] - min[axis]) / cell_size_mm).ceil().max(1.0);
+        if !count.is_finite() || count >= usize::MAX as f32 {
+            return Err("指定したセルサイズでは格子の寸法が大きすぎます".into());
+        }
+        steps[axis] = count as usize;
+        dims[axis] = steps[axis]
+            .checked_add(1)
+            .ok_or_else(|| "格子の寸法が大きすぎます".to_owned())?;
+    }
     let spacing = std::array::from_fn::<_, 3, _>(|a| (max[a] - min[a]) / steps[a] as f32);
-    let node_count = dims[0]
+    let _checked_node_count = dims[0]
         .checked_mul(dims[1])
         .and_then(|count| count.checked_mul(dims[2]))
         .ok_or_else(|| "指定したセルサイズでは格子が大きすぎます".to_owned())?;
-    if node_count > MAX_GRID_NODES {
-        return Err(format!(
-            "格子が大きすぎます（{node_count}点）。セルサイズを大きくしてください（上限 {MAX_GRID_NODES}点）"
-        ));
-    }
     let node_index = |x: usize, y: usize, z: usize| (x * dims[1] + y) * dims[2] + z;
     let position = |x: usize, y: usize, z: usize| {
         [
@@ -262,8 +620,6 @@ fn dual_contour(
     };
 
     let cell_dims = steps;
-    let mut field = vec![0.0; node_count];
-    let mut empty_regions = Vec::new();
     let mut active_regions = Vec::new();
     let lipschitz = scene.distance_lipschitz_bound() * 1.001 + 1.0e-4;
     if lipschitz.is_finite() && lipschitz > 0.0 {
@@ -276,7 +632,6 @@ fn dual_contour(
                 min: [0; 3],
                 max: cell_dims,
             },
-            &mut empty_regions,
             &mut active_regions,
         );
     } else {
@@ -286,15 +641,6 @@ fn dual_contour(
         });
     }
 
-    for (region, sign) in empty_regions {
-        for x in region.min[0]..=region.max[0] {
-            for y in region.min[1]..=region.max[1] {
-                for z in region.min[2]..=region.max[2] {
-                    field[node_index(x, y, z)] = sign;
-                }
-            }
-        }
-    }
     let mut exact_nodes = Vec::new();
     let mut candidate_cells = Vec::new();
     for &region in &active_regions {
@@ -339,14 +685,10 @@ fn dual_contour(
         },
         |done| progress(0.4 * done as f32 / exact_count.max(1) as f32),
     )?;
-    for (index, value) in exact_nodes.into_iter().zip(exact_values) {
-        field[index] = value;
-    }
+    let node_distances: HashMap<_, _> = exact_nodes.iter().copied().zip(exact_values).collect();
     progress(0.4);
 
-    let cell_count = cell_dims[0] * cell_dims[1] * cell_dims[2];
     let cell_index = |x: usize, y: usize, z: usize| (x * cell_dims[1] + y) * cell_dims[2] + z;
-    let mut cell_vertices = vec![None; cell_count];
     let corner_offsets = [
         [0, 0, 0],
         [1, 0, 0],
@@ -394,7 +736,11 @@ fn dual_contour(
                         z + corner_offsets[c][2],
                     ];
                     points[c] = position(q[0], q[1], q[2]);
-                    values[c] = field[node_index(q[0], q[1], q[2])];
+                    let key = node_index(q[0], q[1], q[2]);
+                    values[c] = node_distances
+                        .get(&key)
+                        .copied()
+                        .unwrap_or_else(|| scene.distance(points[c]));
                 }
                 let mut intersections = Vec::new();
                 for [a, b] in edge_corners {
@@ -452,83 +798,82 @@ fn dual_contour(
         |done| progress(0.4 + 0.32 * done as f32 / candidate_cell_count.max(1) as f32),
     )?;
     let mut vertices = Vec::with_capacity(vertices_by_cell.len());
+    let mut cell_vertex_indices = Vec::with_capacity(vertices_by_cell.len());
     for (linear, vertex) in vertices_by_cell {
         let idx = vertices.len() as u32;
         vertices.push(vertex);
-        cell_vertices[linear] = Some(idx);
+        cell_vertex_indices.push((linear, idx));
     }
     progress(0.72);
 
     let mut faces = Vec::new();
-    let face_scan_count = (0..3)
-        .map(|axis| {
-            let u = (axis + 1) % 3;
-            let v = (axis + 2) % 3;
-            steps[axis]
-                .saturating_mul(steps[u].saturating_sub(1))
-                .saturating_mul(steps[v].saturating_sub(1))
-        })
-        .sum::<usize>();
+    let face_scan_count = exact_nodes.len().saturating_mul(3);
     let face_stride = (face_scan_count / 100).max(1);
     let mut completed = 0;
-    for axis in 0..3 {
-        let u = (axis + 1) % 3;
-        let v = (axis + 2) % 3;
-        for a in 0..steps[axis] {
-            for b in 1..steps[u] {
-                for c in 1..steps[v] {
-                    completed += 1;
-                    if completed % face_stride == 0 {
-                        let ratio = if face_scan_count == 0 {
-                            1.0
-                        } else {
-                            completed as f32 / face_scan_count as f32
-                        };
-                        progress(0.72 + 0.13 * ratio);
-                    }
-                    let mut node = [0; 3];
-                    node[axis] = a;
-                    node[u] = b;
-                    node[v] = c;
-                    let mut next = node;
-                    next[axis] += 1;
-                    let d0 = field[node_index(node[0], node[1], node[2])];
-                    let d1 = field[node_index(next[0], next[1], next[2])];
-                    if (d0 <= 0.0) == (d1 <= 0.0) {
-                        continue;
-                    }
-                    let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
-                    let mut quad = [0u32; 4];
-                    let mut valid = true;
-                    for (i, (du, dv)) in offsets.into_iter().enumerate() {
-                        let mut cell = node;
-                        cell[u] = (b as isize + du) as usize;
-                        cell[v] = (c as isize + dv) as usize;
-                        if let Some(index) = cell_vertices[cell_index(cell[0], cell[1], cell[2])] {
-                            quad[i] = index;
-                        } else {
-                            valid = false;
-                            break;
-                        }
-                    }
-                    if !valid {
-                        continue;
-                    }
-                    if d0 > 0.0 {
-                        quad.swap(1, 3);
-                    }
-                    let split_02 = triangle_area2(quad[0], quad[1], quad[2], &vertices)
-                        .min(triangle_area2(quad[0], quad[2], quad[3], &vertices));
-                    let split_13 = triangle_area2(quad[0], quad[1], quad[3], &vertices)
-                        .min(triangle_area2(quad[1], quad[2], quad[3], &vertices));
-                    if split_13 > split_02 {
-                        faces.push([quad[0], quad[1], quad[3]]);
-                        faces.push([quad[1], quad[2], quad[3]]);
-                    } else {
-                        faces.push([quad[0], quad[1], quad[2]]);
-                        faces.push([quad[0], quad[2], quad[3]]);
-                    }
+    for &linear in &exact_nodes {
+        let node = [
+            linear / (dims[1] * dims[2]),
+            (linear / dims[2]) % dims[1],
+            linear % dims[2],
+        ];
+        for axis in 0..3 {
+            completed += 1;
+            if completed % face_stride == 0 {
+                progress(0.72 + 0.13 * completed as f32 / face_scan_count.max(1) as f32);
+            }
+            let u = (axis + 1) % 3;
+            let v = (axis + 2) % 3;
+            if node[axis] >= steps[axis]
+                || node[u] == 0
+                || node[u] >= steps[u]
+                || node[v] == 0
+                || node[v] >= steps[v]
+            {
+                continue;
+            }
+            let mut next = node;
+            next[axis] += 1;
+            let d0 = node_distances[&linear];
+            let next_linear = node_index(next[0], next[1], next[2]);
+            let Some(&d1) = node_distances.get(&next_linear) else {
+                continue;
+            };
+            if (d0 <= 0.0) == (d1 <= 0.0) {
+                continue;
+            }
+            let b = node[u];
+            let c = node[v];
+            let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
+            let mut quad = [0u32; 4];
+            let mut valid = true;
+            for (i, (du, dv)) in offsets.into_iter().enumerate() {
+                let mut cell = node;
+                cell[u] = (b as isize + du) as usize;
+                cell[v] = (c as isize + dv) as usize;
+                let key = cell_index(cell[0], cell[1], cell[2]);
+                if let Ok(index) = cell_vertex_indices.binary_search_by_key(&key, |item| item.0) {
+                    quad[i] = cell_vertex_indices[index].1;
+                } else {
+                    valid = false;
+                    break;
                 }
+            }
+            if !valid {
+                continue;
+            }
+            if d0 > 0.0 {
+                quad.swap(1, 3);
+            }
+            let split_02 = triangle_area2(quad[0], quad[1], quad[2], &vertices)
+                .min(triangle_area2(quad[0], quad[2], quad[3], &vertices));
+            let split_13 = triangle_area2(quad[0], quad[1], quad[3], &vertices)
+                .min(triangle_area2(quad[1], quad[2], quad[3], &vertices));
+            if split_13 > split_02 {
+                faces.push([quad[0], quad[1], quad[3]]);
+                faces.push([quad[1], quad[2], quad[3]]);
+            } else {
+                faces.push([quad[0], quad[1], quad[2]]);
+                faces.push([quad[0], quad[2], quad[3]]);
             }
         }
     }
@@ -648,11 +993,25 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 fn triangle_area2(a: u32, b: u32, c: u32, vertices: &[Vertex]) -> f32 {
-    let n = cross(
-        sub(vertices[b as usize].position, vertices[a as usize].position),
-        sub(vertices[c as usize].position, vertices[a as usize].position),
-    );
+    triangle_area2_positions(
+        vertices[a as usize].position,
+        vertices[b as usize].position,
+        vertices[c as usize].position,
+    )
+}
+
+fn triangle_area2_positions(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+    let n = cross(sub(b, a), sub(c, a));
     n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
+}
+
+fn write_stl_triangle(out: &mut impl Write, triangle: [[f32; 3]; 3]) -> std::io::Result<()> {
+    let [a, b, c] = triangle;
+    let normal = normalize(cross(sub(b, a), sub(c, a)));
+    for value in normal.into_iter().chain(a).chain(b).chain(c) {
+        out.write_all(&value.to_le_bytes())?;
+    }
+    out.write_all(&0_u16.to_le_bytes())
 }
 
 fn write_obj(mesh: &Mesh, out: &mut Vec<u8>, progress: &mut dyn FnMut(f32)) -> Result<(), String> {
@@ -696,37 +1055,6 @@ fn write_obj(mesh: &Mesh, out: &mut Vec<u8>, progress: &mut dyn FnMut(f32)) -> R
         completed += 1;
         if completed % stride == 0 {
             progress(completed as f32 / total.max(1) as f32);
-        }
-    }
-    progress(1.0);
-    Ok(())
-}
-
-fn write_stl_binary(
-    mesh: &Mesh,
-    out: &mut Vec<u8>,
-    progress: &mut dyn FnMut(f32),
-) -> Result<(), String> {
-    let triangle_count = u32::try_from(mesh.faces.len())
-        .map_err(|_| "STLの三角形数がbinary STLの上限を超えています".to_owned())?;
-    let mut header = [0_u8; 80];
-    let description = b"Trifolae binary STL";
-    header[..description.len()].copy_from_slice(description);
-    out.write_all(&header).map_err(io_error)?;
-    out.write_all(&triangle_count.to_le_bytes())
-        .map_err(io_error)?;
-    let stride = (mesh.faces.len() / 100).max(1);
-    for (index, face) in mesh.faces.iter().enumerate() {
-        let a = mesh.vertices[face[0] as usize].position;
-        let b = mesh.vertices[face[1] as usize].position;
-        let c = mesh.vertices[face[2] as usize].position;
-        let normal = normalize(cross(sub(b, a), sub(c, a)));
-        for value in normal.into_iter().chain(a).chain(b).chain(c) {
-            out.write_all(&value.to_le_bytes()).map_err(io_error)?;
-        }
-        out.write_all(&0_u16.to_le_bytes()).map_err(io_error)?;
-        if (index + 1) % stride == 0 {
-            progress((index + 1) as f32 / mesh.faces.len() as f32);
         }
     }
     progress(1.0);

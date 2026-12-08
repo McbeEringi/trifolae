@@ -1,11 +1,121 @@
 use std::{
     fs::{self, OpenOptions},
     future::Future,
-    io::Write,
-    path::PathBuf,
-    sync::OnceLock,
+    io::{BufWriter, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
+
+static OUTPUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub struct BinaryOutput {
+    writer: Option<BufWriter<std::fs::File>>,
+    target_path: PathBuf,
+    temp_path: PathBuf,
+    committed: bool,
+}
+
+impl BinaryOutput {
+    pub fn finish(mut self) -> Result<(), String> {
+        let mut writer = self.writer.take().expect("binary output writer exists");
+        writer
+            .flush()
+            .map_err(|error| format!("出力を確定できません: {error}"))?;
+        let file = writer
+            .into_inner()
+            .map_err(|error| format!("出力を確定できません: {}", error.into_error()))?;
+        drop(file);
+        if let Err(error) = fs::rename(&self.temp_path, &self.target_path) {
+            if self.target_path.exists() {
+                fs::remove_file(&self.target_path).map_err(|remove_error| {
+                    format!("既存ファイルを置き換えられません: {remove_error}")
+                })?;
+                fs::rename(&self.temp_path, &self.target_path).map_err(|rename_error| {
+                    format!("出力ファイルを配置できません: {rename_error}")
+                })?;
+            } else {
+                return Err(format!("出力ファイルを配置できません: {error}"));
+            }
+        }
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Write for BinaryOutput {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.writer
+            .as_mut()
+            .expect("binary output writer exists")
+            .write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer
+            .as_mut()
+            .expect("binary output writer exists")
+            .flush()
+    }
+}
+
+impl Seek for BinaryOutput {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.writer
+            .as_mut()
+            .expect("binary output writer exists")
+            .seek(position)
+    }
+}
+
+impl Drop for BinaryOutput {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.temp_path);
+        }
+    }
+}
+
+pub fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
+    let directory = path
+        .parent()
+        .filter(|value| !value.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| "出力先のファイル名がありません".to_owned())?;
+    for _ in 0..32 {
+        let sequence = OUTPUT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!(
+            ".{}.{}.{}.tmp",
+            name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        );
+        let temp_path = directory.join(temp_name);
+        match OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => {
+                return Ok(BinaryOutput {
+                    writer: Some(BufWriter::new(file)),
+                    target_path: path.to_path_buf(),
+                    temp_path,
+                    committed: false,
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}に書き出せません: {error}", path.display())),
+        }
+    }
+    Err(format!("{}の一時出力先を作成できません", path.display()))
+}
 
 const DEFAULT_SCENE: &str = "// Trifolae scene\nsphere(10);\n";
 
