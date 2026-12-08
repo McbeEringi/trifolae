@@ -219,13 +219,15 @@ pub fn choose_export_file(
             &format!("{} file", extension.to_ascii_uppercase()),
             &[extension],
         );
-    if let Some(parent) = input
+    let directory = input
         .path
         .as_ref()
         .and_then(|path| path.parent())
         .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        dialog = dialog.set_directory(parent);
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
     }
     async move {
         Ok(dialog
