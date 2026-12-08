@@ -1217,18 +1217,22 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         #[cfg(target_os = "macos")]
-        let mac_window_shortcut = state.modifiers.super_key()
+        let mac_window_shortcut = if state.modifiers.super_key()
             && !state.modifiers.control_key()
             && !state.modifiers.shift_key()
             && !state.modifiers.alt_key()
-            && match &event {
+        {
+            match &event {
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state == ElementState::Pressed =>
                 {
                     event.logical_key.to_text().map(str::to_ascii_lowercase)
                 }
                 _ => None,
-            };
+            }
+        } else {
+            None
+        };
         #[cfg(not(target_os = "macos"))]
         let mac_window_shortcut: Option<String> = None;
         match mac_window_shortcut.as_deref() {
