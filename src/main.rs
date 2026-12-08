@@ -2,6 +2,7 @@ mod capture;
 #[cfg(target_os = "linux")]
 mod desktop_theme;
 mod egui_layer;
+mod io;
 mod mesh;
 mod rhai_scene;
 mod scene;
@@ -14,20 +15,22 @@ mod wgpu_util;
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    fs,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
+use winit::keyboard::ModifiersState;
+#[cfg(target_os = "macos")]
+use winit::keyboard::{KeyCode, PhysicalKey};
 #[cfg(target_os = "linux")]
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{KeyCode, PhysicalKey},
-    window::{Window, WindowId},
+    keyboard::{Key, NamedKey},
+    window::{Fullscreen, Window, WindowId},
 };
 
 const MIN_CAMERA_DISTANCE: f32 = 0.5;
@@ -51,7 +54,13 @@ struct State {
     egui_ctx: egui::Context,
     pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
-    bind_group: wgpu::BindGroup,
+    scene_bind_group_layout: wgpu::BindGroupLayout,
+    present_bind_group_layout: wgpu::BindGroupLayout,
+    present_pipeline: wgpu::RenderPipeline,
+    frame_targets: wgpu_layer::SceneFrameTargets,
+    _glyph_texture: wgpu::Texture,
+    glyph_view: wgpu::TextureView,
+    glyph_sampler: wgpu::Sampler,
     resolution: wgpu::Buffer,
     surface: wgpu::Surface<'static>,
     queue: wgpu::Queue,
@@ -59,13 +68,11 @@ struct State {
     config: wgpu::SurfaceConfiguration,
     logs: VecDeque<String>,
     scene_view_height: u32,
-    scene_path: PathBuf,
-    last_input_source: String,
+    scene_input: io::SceneInput,
     scene: scene::Scene,
     current_functions: String,
     morph_started: Instant,
     morph_duration: Duration,
-    last_modified: Option<SystemTime>,
     last_reload_check: Instant,
     camera: Camera,
     reset_camera: Camera,
@@ -93,11 +100,13 @@ struct State {
     fps: f32,
     fps_limit: u32,
     export_format: mesh::ExportFormat,
+    export_path: Option<PathBuf>,
     next_frame_at: Instant,
     fps_refresh_only: bool,
     redraw_requested: bool,
     animation_active: bool,
     animation_started: Instant,
+    modifiers: ModifiersState,
     window: Arc<Window>,
 }
 
@@ -160,10 +169,9 @@ impl Default for Camera {
 }
 
 impl State {
-    async fn new(window: Arc<Window>) -> Self {
+    async fn new(window: Arc<Window>, scene_input: io::SceneInput) -> Self {
         let size = window.inner_size();
-        let scene_path = active_scene_path();
-        let source = fs::read_to_string(&scene_path).expect("read scene source");
+        let source = scene_input.initial_source().to_owned();
         let scene = rhai_scene::compile(&source).expect("compile scene");
         let scene_function = scene.wgsl();
         let (scene_min, scene_max) = scene.bounds();
@@ -207,7 +215,7 @@ impl State {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        let (_glyph_texture, glyph_view, glyph_sampler) =
+        let (glyph_texture, glyph_view, glyph_sampler) =
             wgpu_util::create_glyph_atlas(&device, &queue);
 
         let resolution = device.create_buffer(&wgpu::BufferDescriptor {
@@ -261,26 +269,38 @@ impl State {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-            ],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF uniforms and coordinate glyph atlas"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: resolution.as_entire_binding(),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&glyph_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&glyph_sampler),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
                 },
             ],
         });
+        let (present_bind_group_layout, present_pipeline) =
+            wgpu_layer::create_present_pipeline(&device, config.format);
+        let frame_targets = wgpu_layer::SceneFrameTargets::new(
+            &device,
+            &queue,
+            config.width,
+            initial_scene_view_height,
+            config.format,
+            &layout,
+            &present_bind_group_layout,
+            &resolution,
+            &glyph_view,
+            &glyph_sampler,
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF pipeline layout"),
             bind_group_layouts: &[Some(&layout)],
@@ -315,7 +335,13 @@ impl State {
             egui_ctx,
             pipeline,
             pipeline_layout,
-            bind_group,
+            scene_bind_group_layout: layout,
+            present_bind_group_layout,
+            present_pipeline,
+            frame_targets,
+            _glyph_texture: glyph_texture,
+            glyph_view,
+            glyph_sampler,
             resolution,
             surface,
             queue,
@@ -323,13 +349,11 @@ impl State {
             config,
             logs,
             scene_view_height: initial_scene_view_height,
-            scene_path,
-            last_input_source: source,
+            scene_input,
             scene,
             current_functions: scene_function,
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),
-            last_modified: None,
             last_reload_check: Instant::now(),
             camera: initial_camera,
             reset_camera: initial_camera,
@@ -357,11 +381,13 @@ impl State {
             fps: 0.0,
             fps_limit: 60,
             export_format: mesh::ExportFormat::Stl,
+            export_path: None,
             next_frame_at: Instant::now(),
             fps_refresh_only: false,
             redraw_requested: true,
             animation_active: false,
             animation_started: Instant::now(),
+            modifiers: ModifiersState::empty(),
             window,
         }
     }
@@ -371,27 +397,15 @@ impl State {
             return;
         }
         self.last_reload_check = Instant::now();
-        let modified = fs::metadata(&self.scene_path)
-            .and_then(|m| m.modified())
-            .ok();
-        if modified == self.last_modified {
-            return;
-        }
-        let source = match fs::read_to_string(&self.scene_path) {
-            Ok(source) => source,
+        let source = match self.scene_input.poll_update() {
+            Ok(Some(source)) => source,
+            Ok(None) => return,
             Err(error) => {
-                eprintln!("{}の読み込みに失敗: {error}", self.scene_path.display());
-                self.push_log(&format!(
-                    "{}の読み込みに失敗: {error}",
-                    self.scene_path.display()
-                ));
+                eprintln!("{error}");
+                self.push_log(&error);
                 return;
             }
         };
-        self.last_modified = modified;
-        if source == self.last_input_source {
-            return;
-        }
         match rhai_scene::compile(&source) {
             Ok(scene) => {
                 let scene_function = scene.wgsl();
@@ -411,16 +425,13 @@ impl State {
                     &shader_source,
                 );
                 self.current_functions = scene_function;
-                self.last_input_source = source;
                 self.scene = scene;
                 self.camera.morph = 0.0;
                 self.morph_started = Instant::now();
                 self.update_camera();
-                eprintln!("{}を再読み込みしました", self.scene_path.display());
-                self.push_log(&format!(
-                    "{}を再読み込みしました",
-                    self.scene_path.display()
-                ));
+                let message = format!("{}を再読み込みしました", self.scene_input.display_name());
+                eprintln!("{message}");
+                self.push_log(&message);
             }
             Err(error) => {
                 eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
@@ -447,6 +458,7 @@ impl State {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.recreate_frame_targets(width, self.scene_view_height.min(height).max(1));
         self.queue.write_buffer(
             &self.resolution,
             0,
@@ -480,6 +492,46 @@ impl State {
         self.fps_refresh_only = false;
     }
 
+    fn recreate_frame_targets(&mut self, width: u32, height: u32) {
+        self.frame_targets = wgpu_layer::SceneFrameTargets::new(
+            &self.device,
+            &self.queue,
+            width,
+            height,
+            self.config.format,
+            &self.scene_bind_group_layout,
+            &self.present_bind_group_layout,
+            &self.resolution,
+            &self.glyph_view,
+            &self.glyph_sampler,
+        );
+    }
+
+    fn capture_viewport_to_clipboard(&mut self) {
+        let texture = self.frame_targets.last_texture();
+        match capture::read_texture_rgba(
+            &self.device,
+            &self.queue,
+            texture,
+            self.config.width,
+            self.scene_view_height.min(self.config.height).max(1),
+            self.config.format,
+        )
+        .and_then(|rgba| {
+            io::copy_image_to_clipboard(
+                &rgba,
+                self.config.width,
+                self.scene_view_height.min(self.config.height).max(1),
+            )
+        }) {
+            Ok(()) => self.push_log("3Dビューをクリップボードへコピーしました"),
+            Err(error) => {
+                eprintln!("キャプチャに失敗: {error}");
+                self.push_log(&format!("キャプチャに失敗: {error}"));
+            }
+        }
+    }
+
     fn pan_by_pixels(&mut self, dx: f32, dy: f32) {
         let (right, up) = self.camera.screen_axes();
         let focal_scale = 1.0 / (self.camera.fov_degrees.to_radians() * 0.5).tan();
@@ -490,6 +542,23 @@ impl State {
         };
         for axis in 0..3 {
             self.camera.target[axis] += (-right[axis] * dx + up[axis] * dy) * world_per_pixel;
+        }
+        self.update_camera();
+    }
+
+    fn pan_camera(&mut self, horizontal: f32, forward: f32) {
+        let step = (if self.camera.orthographic {
+            self.camera.ortho_half_height
+        } else {
+            self.camera.distance
+        } * 0.05)
+            .clamp(0.1, 100.0);
+        let (right, _) = self.camera.screen_axes();
+        let (sin_yaw, cos_yaw) = self.camera.yaw.sin_cos();
+        let forward_axis = [-cos_yaw, -sin_yaw, 0.0];
+        for axis in 0..2 {
+            self.camera.target[axis] +=
+                (right[axis] * horizontal + forward_axis[axis] * forward) * step;
         }
         self.update_camera();
     }
@@ -752,6 +821,7 @@ impl State {
             .clamp(1.0, self.config.height as f32) as u32;
         if scene_view_height != self.scene_view_height {
             self.scene_view_height = scene_view_height;
+            self.recreate_frame_targets(self.config.width, scene_view_height);
             self.update_camera();
         }
         if panel_actions.reset_camera {
@@ -827,7 +897,7 @@ impl State {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ray-marched SDF"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: self.frame_targets.write_view(),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -841,7 +911,7 @@ impl State {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(0, self.frame_targets.write_bind_group(), &[]);
             pass.set_viewport(
                 0.0,
                 0.0,
@@ -857,6 +927,27 @@ impl State {
             }
         }
         self.fps_refresh_only = false;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("present SDF scene frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.present_pipeline);
+            pass.set_bind_group(0, self.frame_targets.present_bind_group(), &[]);
+            pass.draw(0..3, 0..1);
+        }
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("egui overlay"),
@@ -879,6 +970,7 @@ impl State {
         }
         self.queue
             .submit(callback_buffers.into_iter().chain([encoder.finish()]));
+        self.frame_targets.advance();
         for id in &output.textures_delta.free {
             self.egui_renderer.free_texture(id);
         }
@@ -944,23 +1036,52 @@ impl State {
     }
 
     fn export_mesh(&mut self) {
-        let (extension, label) = match self.export_format {
-            mesh::ExportFormat::Obj => ("obj", "OBJ"),
-            mesh::ExportFormat::Stl => ("stl", "STL (binary)"),
+        let extension = match self.export_format {
+            mesh::ExportFormat::Obj => "obj",
+            mesh::ExportFormat::Stl => "stl",
         };
-        let path = PathBuf::from(format!("scene.{extension}"));
-        match mesh::export_mesh(
-            &self.scene,
-            mesh::DEFAULT_CELL_SIZE_MM,
-            self.export_format,
-            &path,
-        ) {
-            Ok((vertices, faces)) => {
+        if let Some(path) = self.export_path.clone() {
+            let path = path.with_extension(extension);
+            self.export_mesh_to(path);
+        } else {
+            self.export_mesh_as();
+        }
+    }
+
+    fn export_mesh_as(&mut self) {
+        let extension = match self.export_format {
+            mesh::ExportFormat::Obj => "obj",
+            mesh::ExportFormat::Stl => "stl",
+        };
+        if let Some(path) = io::choose_export_file(&self.scene_input, extension) {
+            self.export_mesh_to(path);
+        }
+    }
+
+    fn export_mesh_to(&mut self, path: PathBuf) {
+        let label = match self.export_format {
+            mesh::ExportFormat::Obj => "OBJ",
+            mesh::ExportFormat::Stl => "STL (binary)",
+        };
+        match mesh::export_mesh(&self.scene, mesh::DEFAULT_CELL_SIZE_MM, self.export_format) {
+            Ok(export) => {
+                if let Err(error) = io::save_binary(&path, &export.bytes) {
+                    eprintln!("メッシュ出力に失敗: {error}");
+                    self.push_log(&format!("メッシュ出力に失敗: {error}"));
+                    return;
+                }
+                self.export_path = Some(path.clone());
                 eprintln!(
-                    "scene.{extension} ({label}) を出力しました（頂点 {vertices}, 三角形 {faces}）"
+                    "{} ({label}) を出力しました（頂点 {}, 三角形 {}）",
+                    path.display(),
+                    export.vertices,
+                    export.faces
                 );
                 self.push_log(&format!(
-                    "scene.{extension} ({label}) を出力しました（頂点 {vertices}、三角形 {faces}）"
+                    "{} ({label}) を出力しました（頂点 {}、三角形 {}）",
+                    path.display(),
+                    export.vertices,
+                    export.faces
                 ));
             }
             Err(error) => {
@@ -971,14 +1092,8 @@ impl State {
     }
 }
 
-fn active_scene_path() -> PathBuf {
-    std::env::var_os("SDF_SCENE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("scene.rhai"))
-}
-
-fn load_scene() -> scene::Scene {
-    let source = fs::read_to_string(active_scene_path()).expect("read scene");
+fn load_scene(path: &std::path::Path) -> scene::Scene {
+    let source = io::read_text(path).expect("read scene");
     rhai_scene::compile(&source).expect("compile scene")
 }
 
@@ -991,6 +1106,7 @@ enum UserEvent {
 
 struct App {
     state: Option<State>,
+    scene_input: Option<io::SceneInput>,
     #[cfg(target_os = "linux")]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
@@ -1030,7 +1146,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
-        self.state = Some(pollster::block_on(State::new(window)));
+        let Some(scene_input) = self.scene_input.take() else {
+            event_loop.exit();
+            return;
+        };
+        self.state = Some(pollster::block_on(State::new(window, scene_input)));
         #[cfg(target_os = "linux")]
         if !self.theme_listener_started {
             let proxy = self.event_loop_proxy.clone();
@@ -1049,6 +1169,205 @@ impl ApplicationHandler<UserEvent> for App {
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
         let is_cursor_move = matches!(&event, WindowEvent::CursorMoved { .. });
         let egui_response = state.egui_winit.on_window_event(&state.window, &event);
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            state.modifiers = modifiers.state();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let linux_quit_shortcut = state.modifiers.control_key()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed
+                        && event.logical_key.to_text().is_some_and(|text| {
+                            text.eq_ignore_ascii_case("q") || text.eq_ignore_ascii_case("w")
+                        })
+            );
+        #[cfg(not(target_os = "linux"))]
+        let linux_quit_shortcut = false;
+        if linux_quit_shortcut {
+            event_loop.exit();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let mac_fullscreen_shortcut = state.modifiers.control_key()
+            && state.modifiers.super_key()
+            && !state.modifiers.shift_key()
+            && !state.modifiers.alt_key()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed
+                        && (event.logical_key.to_text()
+                            .is_some_and(|text| text.eq_ignore_ascii_case("f"))
+                            || matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyF)))
+            );
+        #[cfg(not(target_os = "macos"))]
+        let mac_fullscreen_shortcut = false;
+        if mac_fullscreen_shortcut {
+            let fullscreen = if state.window.fullscreen().is_some() {
+                None
+            } else {
+                Some(Fullscreen::Borderless(state.window.current_monitor()))
+            };
+            state.window.set_fullscreen(fullscreen);
+            state.redraw_requested = true;
+            state.fps_refresh_only = false;
+            state.window.request_redraw();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let mac_window_shortcut = state.modifiers.super_key()
+            && !state.modifiers.control_key()
+            && !state.modifiers.shift_key()
+            && !state.modifiers.alt_key()
+            && match &event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    event.logical_key.to_text().map(str::to_ascii_lowercase)
+                }
+                _ => None,
+            };
+        #[cfg(not(target_os = "macos"))]
+        let mac_window_shortcut: Option<String> = None;
+        match mac_window_shortcut.as_deref() {
+            Some("w") => {
+                event_loop.exit();
+                return;
+            }
+            Some("m") => {
+                state.window.set_minimized(true);
+                return;
+            }
+            _ => {}
+        }
+        if let WindowEvent::KeyboardInput { event, .. } = &event {
+            if event.state == ElementState::Pressed {
+                let primary = if cfg!(target_os = "macos") {
+                    state.modifiers.super_key()
+                } else {
+                    state.modifiers.control_key()
+                };
+                let shift = state.modifiers.shift_key();
+                let key = event.logical_key.to_text().unwrap_or_default();
+                let handled = if primary {
+                    match key {
+                        "0" => {
+                            state.camera = state.reset_camera;
+                            state.orbit_velocity = [0.0; 2];
+                            state.zoom_velocity = 0.0;
+                            state.update_camera();
+                            true
+                        }
+                        "1" | "2" | "3" | "4" | "5" | "6" => {
+                            let view = match key {
+                                "1" => CameraView::PositiveX,
+                                "2" => CameraView::PositiveY,
+                                "3" => CameraView::PositiveZ,
+                                "4" => CameraView::NegativeX,
+                                "5" => CameraView::NegativeY,
+                                _ => CameraView::NegativeZ,
+                            };
+                            state.set_camera_view(view);
+                            true
+                        }
+                        "e" | "E" if shift => {
+                            state.export_mesh_as();
+                            true
+                        }
+                        "e" | "E" if !shift => {
+                            state.export_mesh();
+                            true
+                        }
+                        "p" | "P" if !shift => {
+                            state.capture_viewport_to_clipboard();
+                            true
+                        }
+                        _ => false,
+                    }
+                } else if !state.modifiers.alt_key() && !state.modifiers.super_key() {
+                    let rotate_step = 0.08;
+                    let pan_step = (if state.camera.orthographic {
+                        state.camera.ortho_half_height
+                    } else {
+                        state.camera.distance
+                    } * 0.05)
+                        .clamp(0.1, 100.0);
+                    match &event.logical_key {
+                        Key::Named(NamedKey::ArrowLeft) => {
+                            state.camera.yaw -= rotate_step;
+                            state.update_camera();
+                            true
+                        }
+                        Key::Named(NamedKey::ArrowRight) => {
+                            state.camera.yaw += rotate_step;
+                            state.update_camera();
+                            true
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            state.camera.pitch = (state.camera.pitch - rotate_step)
+                                .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+                            state.update_camera();
+                            true
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            state.camera.pitch = (state.camera.pitch + rotate_step)
+                                .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+                            state.update_camera();
+                            true
+                        }
+                        Key::Named(NamedKey::Space) if shift => {
+                            state.camera.target[2] -= pan_step;
+                            state.update_camera();
+                            true
+                        }
+                        Key::Named(NamedKey::Space) => {
+                            state.camera.target[2] += pan_step;
+                            state.update_camera();
+                            true
+                        }
+                        _ => match key.to_ascii_lowercase().as_str() {
+                            "a" => {
+                                state.pan_camera(-1.0, 0.0);
+                                true
+                            }
+                            "d" => {
+                                state.pan_camera(1.0, 0.0);
+                                true
+                            }
+                            "w" => {
+                                state.pan_camera(0.0, 1.0);
+                                true
+                            }
+                            "s" => {
+                                state.pan_camera(0.0, -1.0);
+                                true
+                            }
+                            "o" if !shift => {
+                                state.toggle_projection();
+                                true
+                            }
+                            "+" => {
+                                state.zoom_by_log(-0.12);
+                                true
+                            }
+                            "-" => {
+                                state.zoom_by_log(0.12);
+                                true
+                            }
+                            _ => false,
+                        },
+                    }
+                } else {
+                    false
+                };
+                if handled {
+                    state.window.request_redraw();
+                    return;
+                }
+            }
+        }
         let continuing_camera_drag =
             (state.dragging || state.panning || !state.touch_points.is_empty())
                 && matches!(
@@ -1245,78 +1564,6 @@ impl ApplicationHandler<UserEvent> for App {
                 state.toggle_projection();
             }
             WindowEvent::Touch(touch) => state.handle_touch(touch),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let step = 0.08;
-                let key = event
-                    .logical_key
-                    .to_text()
-                    .unwrap_or_default()
-                    .to_lowercase();
-                if key == "e" {
-                    state.export_mesh();
-                    state.window.request_redraw();
-                    return;
-                }
-                if key == "o" {
-                    state.toggle_projection();
-                }
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => state.camera.yaw -= step,
-                    PhysicalKey::Code(KeyCode::ArrowRight) => state.camera.yaw += step,
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        state.camera.pitch =
-                            (state.camera.pitch + step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH)
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        state.camera.pitch =
-                            (state.camera.pitch - step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH)
-                    }
-                    _ => {}
-                }
-                match key.as_str() {
-                    "a" => state.camera.yaw -= step,
-                    "d" => state.camera.yaw += step,
-                    "w" => {
-                        state.camera.pitch =
-                            (state.camera.pitch + step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH)
-                    }
-                    "s" => {
-                        state.camera.pitch =
-                            (state.camera.pitch - step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH)
-                    }
-                    "-" => {
-                        if state.camera.orthographic {
-                            state.camera.ortho_half_height =
-                                (state.camera.ortho_half_height * 1.1).min(MAX_CAMERA_DISTANCE);
-                        } else {
-                            state.camera.distance =
-                                (state.camera.distance * 1.1).min(MAX_CAMERA_DISTANCE);
-                        }
-                    }
-                    "+" => {
-                        if state.camera.orthographic {
-                            state.camera.ortho_half_height =
-                                (state.camera.ortho_half_height / 1.1).max(MIN_CAMERA_DISTANCE);
-                        } else {
-                            state.camera.distance =
-                                (state.camera.distance / 1.1).max(MIN_CAMERA_DISTANCE);
-                        }
-                    }
-                    "[" => {
-                        state.camera.fov_degrees =
-                            (state.camera.fov_degrees - 3.0).clamp(20.0, 100.0)
-                    }
-                    "]" => {
-                        state.camera.fov_degrees =
-                            (state.camera.fov_degrees + 3.0).clamp(20.0, 100.0)
-                    }
-                    _ => {}
-                }
-                if matches!(event.physical_key, PhysicalKey::Code(KeyCode::NumpadAdd)) {
-                    state.camera.distance = (state.camera.distance / 1.1).max(MIN_CAMERA_DISTANCE);
-                }
-                state.update_camera();
-            }
             _ => {}
         }
         if !is_redraw && !is_cursor_move {
@@ -1425,20 +1672,46 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let scene_arg = if let Some(index) = args.iter().position(|arg| arg == "--scene") {
+        if index + 1 >= args.len() {
+            eprintln!("--sceneにはシーンファイルのパスが必要です");
+            std::process::exit(2);
+        }
+        let path = PathBuf::from(args.remove(index + 1));
+        args.remove(index);
+        Some(path)
+    } else if args.first().is_some_and(|arg| !arg.starts_with('-')) {
+        Some(PathBuf::from(args.remove(0)))
+    } else {
+        None
+    };
+    let cli_scene_path = scene_arg
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("scene.rhai"));
     if args
         .first()
         .is_some_and(|arg| arg == "--export-glyph-atlas")
     {
         let atlas = wgpu_util::rasterize_glyph_atlas();
-        if let Err(error) = wgpu_util::export_glyph_atlas_png(&atlas) {
-            eprintln!("glyph atlas export failed: {error}");
-            std::process::exit(1);
+        match wgpu_util::export_glyph_atlas_png(&atlas) {
+            Ok(bytes) => {
+                if let Err(error) = io::save_binary(std::path::Path::new("glyph_atlas.png"), &bytes)
+                {
+                    eprintln!("glyph atlas export failed: {error}");
+                    std::process::exit(1);
+                }
+                eprintln!("グリフテクスチャをglyph_atlas.pngへ出力しました");
+            }
+            Err(error) => {
+                eprintln!("glyph atlas export failed: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
     if args.first().is_some_and(|arg| arg == "--validate-shader") {
-        let functions = load_scene().wgsl();
+        let functions = load_scene(&cli_scene_path).wgsl();
         let wgsl = shader::compose(&functions, &functions).expect("compose WESL shader");
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -1472,9 +1745,15 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let scene = load_scene();
-        match pollster::block_on(capture::capture_scene(&scene, &path, width, height)) {
-            Ok(()) => println!("{} ({width}x{height})", path.display()),
+        let scene = load_scene(&cli_scene_path);
+        match pollster::block_on(capture::capture_scene(&scene, width, height)) {
+            Ok(bytes) => match io::save_binary(&path, &bytes) {
+                Ok(()) => println!("{} ({width}x{height})", path.display()),
+                Err(error) => {
+                    eprintln!("capture failed: {error}");
+                    std::process::exit(1);
+                }
+            },
             Err(error) => {
                 eprintln!("capture failed: {error}");
                 std::process::exit(1);
@@ -1508,15 +1787,18 @@ fn main() {
             mesh::ExportFormat::Obj => ("obj", "OBJ"),
             mesh::ExportFormat::Stl => ("stl", "binary STL"),
         };
-        let scene = load_scene();
-        match mesh::export_mesh(
-            &scene,
-            cell_size_mm,
-            format,
-            std::path::Path::new(&format!("scene.{extension}")),
-        ) {
-            Ok((vertices, faces)) => {
-                println!("scene.{extension} ({label}): {vertices} vertices, {faces} triangles")
+        let scene = load_scene(&cli_scene_path);
+        match mesh::export_mesh(&scene, cell_size_mm, format) {
+            Ok(export) => {
+                let path = PathBuf::from(format!("scene.{extension}"));
+                if let Err(error) = io::save_binary(&path, &export.bytes) {
+                    eprintln!("mesh export failed: {error}");
+                    std::process::exit(1);
+                }
+                println!(
+                    "scene.{extension} ({label}): {} vertices, {} triangles",
+                    export.vertices, export.faces
+                );
             }
             Err(error) => {
                 eprintln!("mesh export failed: {error}");
@@ -1525,11 +1807,20 @@ fn main() {
         }
         return;
     }
+    let scene_input = match io::open_scene(scene_arg) {
+        Ok(Some(file)) => file,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("create event loop");
     let mut app = App {
         state: None,
+        scene_input: Some(scene_input),
         #[cfg(target_os = "linux")]
         event_loop_proxy: event_loop.create_proxy(),
         #[cfg(target_os = "linux")]

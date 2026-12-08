@@ -1,7 +1,4 @@
-use std::{fs, path::PathBuf};
-
-#[cfg(target_os = "linux")]
-use std::process::Command;
+use crate::io;
 
 const GLYPH_ATLAS_WIDTH: u32 = 576;
 const GLYPH_CELL_WIDTH: u32 = 32;
@@ -65,13 +62,13 @@ pub(crate) fn create_glyph_atlas(
 pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
     use ab_glyph::{Font, FontRef, ScaleFont, point};
 
-    let candidates = system_japanese_fonts();
+    let candidates = io::system_japanese_fonts();
     let mut atlas = vec![0_u8; (GLYPH_ATLAS_WIDTH * GLYPH_CELL_HEIGHT) as usize];
     let mut loaded_fonts = 0;
     let characters: Vec<char> = "0123456789-.".chars().collect();
     let mut rendered = vec![false; characters.len()];
     for (path, index) in candidates {
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok(bytes) = io::read_binary(&path) else {
             continue;
         };
         let Ok(font) = FontRef::try_from_slice_and_index(&bytes, index) else {
@@ -125,15 +122,17 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
     atlas
 }
 
-pub(crate) fn export_glyph_atlas_png(atlas: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let file = fs::File::create("glyph_atlas.png")?;
-    let mut encoder = png::Encoder::new(file, GLYPH_ATLAS_WIDTH, GLYPH_CELL_HEIGHT);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(atlas)?;
-    eprintln!("グリフテクスチャをglyph_atlas.pngへ出力しました");
-    Ok(())
+pub(crate) fn export_glyph_atlas_png(atlas: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, GLYPH_ATLAS_WIDTH, GLYPH_CELL_HEIGHT);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(atlas)?;
+        writer.finish()?;
+    }
+    Ok(bytes)
 }
 
 fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
@@ -162,44 +161,4 @@ fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
             }
         }
     }
-}
-
-pub(crate) fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
-    let mut fonts = Vec::new();
-    #[cfg(target_os = "linux")]
-    if let Ok(output) = Command::new("fc-match")
-        .args(["-s", "-f", "%{index}\\n%{file}\\n", "monospace"])
-        .output()
-    {
-        let lines = String::from_utf8_lossy(&output.stdout);
-        let mut lines = lines.lines();
-        for _ in 0..3 {
-            let (Some(index), Some(path)) = (lines.next(), lines.next()) else {
-                break;
-            };
-            let index = index.parse().unwrap_or(0);
-            let path = PathBuf::from(path);
-            if path.is_file() && !fonts.iter().any(|(candidate, _)| candidate == &path) {
-                fonts.push((path, index));
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    for path in [
-        "/System/Library/Fonts/SFMono-Regular.otf",
-        "/System/Library/Fonts/Supplemental/Menlo.ttc",
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-    ] {
-        fonts.push((PathBuf::from(path), 0));
-    }
-
-    #[cfg(target_os = "windows")]
-    if let Some(windows_dir) = std::env::var_os("WINDIR") {
-        for name in ["consola.ttf", "lucon.ttf", "msgothic.ttc"] {
-            fonts.push((PathBuf::from(&windows_dir).join("Fonts").join(name), 0));
-        }
-    }
-
-    fonts
 }

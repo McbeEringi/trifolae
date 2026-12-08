@@ -1,4 +1,4 @@
-use std::{path::Path, sync::mpsc};
+use std::sync::mpsc;
 
 use wgpu::util::DeviceExt;
 
@@ -9,12 +9,91 @@ const DEFAULT_HEIGHT: u32 = 720;
 const MAX_DIMENSION: u32 = 8192;
 const CAPTURE_BACKGROUND_COLOR: egui::Color32 = egui::Color32::from_rgb(54, 60, 71);
 
-pub(crate) async fn capture_scene(
-    scene: &Scene,
-    path: &Path,
+pub(crate) fn read_texture_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
     width: u32,
     height: u32,
-) -> Result<(), String> {
+    format: wgpu::TextureFormat,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(format!("画像サイズは1〜{MAX_DIMENSION} pxにしてください"));
+    }
+    let bgra = match format {
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+        _ => return Err(format!("未対応のキャプチャ形式です: {format:?}")),
+    };
+    let unpadded_bytes_per_row = width * 4;
+    let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(256) * 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("viewport capture readback"),
+        size: u64::from(padded_bytes_per_row) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("viewport capture readback commands"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    let slice = readback.slice(..);
+    let (sender, receiver) = mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| format!("GPU描画の完了待ちに失敗しました: {error}"))?;
+    receiver
+        .recv()
+        .map_err(|error| format!("GPU読み戻しに失敗しました: {error}"))?
+        .map_err(|error| format!("GPU画像を読み込めません: {error}"))?;
+
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| format!("GPU画像の読み戻し領域を取得できません: {error}"))?;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for row in mapped.chunks_exact(padded_bytes_per_row as usize) {
+        rgba.extend_from_slice(&row[..unpadded_bytes_per_row as usize]);
+    }
+    drop(mapped);
+    readback.unmap();
+    if bgra {
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(rgba)
+}
+
+pub(crate) async fn capture_scene(
+    scene: &Scene,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(format!("画像サイズは1〜{MAX_DIMENSION} pxにしてください"));
     }
@@ -201,18 +280,22 @@ pub(crate) async fn capture_scene(
     drop(mapped);
     readback.unmap();
 
-    let file =
-        std::fs::File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|error| format!("PNGヘッダーを書き込めません: {error}"))?;
-    writer
-        .write_image_data(&rgba)
-        .map_err(|error| format!("PNGを書き込めません: {error}"))?;
-    Ok(())
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| format!("PNGヘッダーを書き込めません: {error}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|error| format!("PNGを書き込めません: {error}"))?;
+        writer
+            .finish()
+            .map_err(|error| format!("PNGを確定できません: {error}"))?;
+    }
+    Ok(bytes)
 }
 
 fn fitted_camera(scene: &Scene, width: u32, height: u32) -> Camera {

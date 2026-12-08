@@ -91,17 +91,23 @@ intersection(1,[
 cargo run --release
 ```
 
-既定では [`scene.rhai`](scene.rhai) を読み込む。ファイルを編集して保存すると、プレビューに反映される。別のスクリプトを読み込む場合は`SDF_SCENE`でパスを指定する。
+起動時にシーンファイルを選ぶ。パスを引数に渡すとダイアログを省略できる。ファイルを編集して保存すると、プレビューに反映される。
 
 ```sh
-SDF_SCENE=examples/part.rhai cargo run --release
+cargo run --release -- examples/part.rhai
+```
+
+CLIの`--capture`、`--export`、`--validate-shader`では既定で[`scene.rhai`](scene.rhai)を使う。別のシーンを使う場合は`--scene`を指定する。
+
+```sh
+cargo run --release -- --export stl 0.4 --scene examples/part.rhai
 ```
 
 ### 操作
 
 - 左ドラッグでカメラを回転、右ドラッグで注視点を移動
 - ホイールまたはトラックパッドのスクロールでズーム
-- 矢印キーまたはWASDで回転、`-`と`+`でズーム
+- 矢印キーで回転、WASDで注視点を移動、`-`と`+`でズーム
 - `O`で平行投射を切り替え。パネルから視野角、FPS上限、グリッドと軸の表示も設定できる
 - パネルにwgpuの描画FPSとログを表示
 

@@ -1,6 +1,6 @@
-use std::{collections::VecDeque, fs};
+use std::collections::VecDeque;
 
-use crate::{Camera, CameraView, PanelActions, wgpu_util};
+use crate::{Camera, CameraView, PanelActions, io};
 
 pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
@@ -199,8 +199,8 @@ pub(crate) fn show_camera_indicator(
 
 pub(crate) fn install_japanese_font(ctx: &egui::Context) {
     let mut installed = 0;
-    for (path, index) in wgpu_util::system_japanese_fonts() {
-        let Ok(bytes) = fs::read(&path) else {
+    for (path, index) in io::system_japanese_fonts() {
+        let Ok(bytes) = io::read_binary(&path) else {
             continue;
         };
         let mut data = egui::FontData::from_owned(bytes);

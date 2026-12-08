@@ -450,6 +450,26 @@ pub fn compile(source: &str) -> Result<Scene, String> {
         Ok((number(&degrees)? as f64).to_radians())
     });
     engine.register_fn(
+        "morph",
+        |a: Shape, b: Shape, amount: Dynamic| -> EvalResult<Shape> {
+            Ok(Shape::Morph {
+                a: Box::new(a),
+                b: Box::new(b),
+                x: number(&amount)?,
+            })
+        },
+    );
+    engine.register_fn(
+        "morph",
+        |a: Shape2, b: Shape2, amount: Dynamic| -> EvalResult<Shape2> {
+            Ok(Shape2::Morph {
+                a: Box::new(a),
+                b: Box::new(b),
+                x: number(&amount)?,
+            })
+        },
+    );
+    engine.register_fn(
         "smoothness",
         |context: NativeCallContext, value: Dynamic, callback: FnPtr| -> EvalResult<Dynamic> {
             let value = nonnegative(number(&value)?)?;

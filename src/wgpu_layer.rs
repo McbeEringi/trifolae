@@ -1,5 +1,231 @@
 use crate::Camera;
 
+pub(crate) struct SceneFrameTargets {
+    textures: [wgpu::Texture; 2],
+    views: [wgpu::TextureView; 2],
+    scene_bind_groups: [wgpu::BindGroup; 2],
+    present_bind_groups: [wgpu::BindGroup; 2],
+    write_index: usize,
+}
+
+impl SceneFrameTargets {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        scene_layout: &wgpu::BindGroupLayout,
+        present_layout: &wgpu::BindGroupLayout,
+        resolution: &wgpu::Buffer,
+        glyph_view: &wgpu::TextureView,
+        glyph_sampler: &wgpu::Sampler,
+    ) -> Self {
+        let make_texture = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let textures = [
+            make_texture("previous SDF frame A"),
+            make_texture("previous SDF frame B"),
+        ];
+        let views = [
+            textures[0].create_view(&Default::default()),
+            textures[1].create_view(&Default::default()),
+        ];
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("previous SDF frame sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let scene_bind_groups = [0, 1].map(|write_index| {
+            let previous_index = 1 - write_index;
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("SDF frame and previous-frame bindings"),
+                layout: scene_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: resolution.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(glyph_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(glyph_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&views[previous_index]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        });
+        let present_bind_groups = [0, 1].map(|index| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene frame presentation binding"),
+                layout: present_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&views[index]),
+                }],
+            })
+        });
+
+        // Clear both history buffers so a future temporal shader can sample them
+        // safely from the very first frame.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("initialize SDF frame history"),
+        });
+        for view in &views {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear SDF history buffer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit([encoder.finish()]);
+
+        Self {
+            textures,
+            views,
+            scene_bind_groups,
+            present_bind_groups,
+            write_index: 0,
+        }
+    }
+
+    pub(crate) fn write_view(&self) -> &wgpu::TextureView {
+        &self.views[self.write_index]
+    }
+
+    pub(crate) fn write_bind_group(&self) -> &wgpu::BindGroup {
+        &self.scene_bind_groups[self.write_index]
+    }
+
+    pub(crate) fn present_bind_group(&self) -> &wgpu::BindGroup {
+        &self.present_bind_groups[self.write_index]
+    }
+
+    pub(crate) fn last_texture(&self) -> &wgpu::Texture {
+        &self.textures[1 - self.write_index]
+    }
+
+    pub(crate) fn advance(&mut self) {
+        self.write_index = 1 - self.write_index;
+    }
+}
+
+pub(crate) fn create_present_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene presentation layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("scene presentation pipeline layout"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("scene presentation shader"),
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+@group(0) @binding(0) var source_image: texture_2d<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((index << 1u) & 2u);
+    let y = f32(index & 2u);
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    let coordinate = vec2<u32>(pixel.xy);
+    let dimensions = textureDimensions(source_image);
+    if coordinate.x >= dimensions.x || coordinate.y >= dimensions.y {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return textureLoad(source_image, vec2<i32>(coordinate), 0);
+}
+"#
+            .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("scene presentation pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    (layout, pipeline)
+}
+
 pub(crate) fn create_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,

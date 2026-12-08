@@ -111,6 +111,11 @@ pub(crate) enum Shape {
         k: f32,
         shapes: Vec<Shape>,
     },
+    Morph {
+        a: Box<Shape>,
+        b: Box<Shape>,
+        x: f32,
+    },
     Minkowski {
         planes: Vec<([f32; 3], f32)>,
         bounds: ([f32; 3], [f32; 3]),
@@ -189,6 +194,11 @@ pub(crate) enum Shape2 {
         half_length: [f32; 2],
         shape: Box<Shape2>,
     },
+    Morph {
+        a: Box<Shape2>,
+        b: Box<Shape2>,
+        x: f32,
+    },
 }
 
 impl Shape2 {
@@ -238,6 +248,10 @@ impl Shape2 {
                 let q = [p[0].abs() - half_length[0], p[1].abs() - half_length[1]];
                 let q_signed = [p[0].signum() * q[0].max(0.0), p[1].signum() * q[1].max(0.0)];
                 shape.distance(q_signed) + q[0].max(q[1]).min(0.0)
+            }
+            Self::Morph { a, b, x } => {
+                let a = a.distance(p);
+                a + (b.distance(p) - a) * x
             }
         }
     }
@@ -300,6 +314,9 @@ impl Shape2 {
                     q,
                     q
                 )
+            }
+            Self::Morph { a, b, x } => {
+                format!("mix({}, {}, {})", a.wgsl_at(p), b.wgsl_at(p), f(*x))
             }
         }
     }
@@ -405,6 +422,7 @@ impl Shape2 {
                 ];
                 ([-radius[0], -radius[1]], radius)
             }
+            Self::Morph { a, b, x } => morph_bounds(a.bounds(), b.bounds(), *x),
         }
     }
 }
@@ -653,6 +671,9 @@ impl Shape {
                     q
                 )
             }
+            Shape::Morph { a, b, x } => {
+                format!("mix({}, {}, {})", a.wgsl_at(p), b.wgsl_at(p), f(*x))
+            }
             Shape::Translate { offset, shape } => {
                 shape.wgsl_at(&format!("(({p}) - {})", vec3_wgsl(*offset)))
             }
@@ -746,6 +767,12 @@ impl Shape {
                 "vec4<f32>(({}).rgb, {})",
                 shape.material_wgsl_at(p),
                 f(*opacity)
+            ),
+            Shape::Morph { a, b, x } => format!(
+                "mix({}, {}, {})",
+                a.material_wgsl_at(p),
+                b.material_wgsl_at(p),
+                f(*x)
             ),
             Shape::SmoothDifference { shapes, .. } => shapes.first().map_or_else(
                 || material_wgsl(Material::default()),
@@ -868,6 +895,10 @@ impl Shape {
                     result = smooth_max(result, -shape.distance(p), *k);
                 }
                 result
+            }
+            Shape::Morph { a, b, x } => {
+                let a = a.distance(p);
+                a + (b.distance(p) - a) * x
             }
             Shape::Minkowski { planes, .. } => planes
                 .iter()
@@ -1003,6 +1034,7 @@ impl Shape {
                 let pad = [*k * 0.25; 3];
                 (sub(min, pad), add(max, pad))
             }
+            Shape::Morph { a, b, x } => morph_bounds(a.bounds(), b.bounds(), *x),
             Shape::Minkowski { bounds, .. } => *bounds,
         }
     }
@@ -1026,7 +1058,8 @@ impl Shape {
             | Shape::Revolve2 { .. }
             | Shape::Matrix { .. }
             | Shape::Bend { .. }
-            | Shape::Elongate { .. } => bounds_support(self.bounds(), normal),
+            | Shape::Elongate { .. }
+            | Shape::Morph { .. } => bounds_support(self.bounds(), normal),
             Shape::Cylinder {
                 center,
                 radius,
@@ -1264,6 +1297,43 @@ fn intersection_bounds2(shapes: &[Shape2]) -> ([f32; 2], [f32; 2]) {
                 [max[0].min(shape_max[0]), max[1].min(shape_max[1])],
             )
         },
+    )
+}
+
+fn morph_bounds<const N: usize>(
+    a: ([f32; N], [f32; N]),
+    b: ([f32; N], [f32; N]),
+    x: f32,
+) -> ([f32; N], [f32; N]) {
+    if x == 0.0 {
+        return a;
+    }
+    if x == 1.0 {
+        return b;
+    }
+    let union_min = std::array::from_fn(|axis| a.0[axis].min(b.0[axis]));
+    let union_max = std::array::from_fn(|axis| a.1[axis].max(b.1[axis]));
+    if (0.0..=1.0).contains(&x) {
+        return (union_min, union_max);
+    }
+
+    // Extrapolating distance fields can move the zero set beyond both input
+    // bounds. Expand the positively weighted shape by a conservative bound on
+    // the distance between any points in the two input bounding boxes.
+    let separation = (0..N)
+        .map(|axis| {
+            (a.0[axis] - b.1[axis])
+                .abs()
+                .max((a.1[axis] - b.0[axis]).abs())
+                .powi(2)
+        })
+        .sum::<f32>()
+        .sqrt();
+    let (bounds, factor) = if x < 0.0 { (a, -x) } else { (b, x - 1.0) };
+    let padding = separation * factor;
+    (
+        std::array::from_fn(|axis| bounds.0[axis] - padding),
+        std::array::from_fn(|axis| bounds.1[axis] + padding),
     )
 }
 

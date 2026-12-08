@@ -1,8 +1,4 @@
-use std::{
-    fs::File,
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::io::Write;
 
 use crate::scene::Scene;
 
@@ -22,18 +18,28 @@ struct Vertex {
     normal: [f32; 3],
 }
 
+pub struct MeshExport {
+    pub bytes: Vec<u8>,
+    pub vertices: usize,
+    pub faces: usize,
+}
+
 pub fn export_mesh(
     scene: &Scene,
     cell_size_mm: f32,
     format: ExportFormat,
-    path: &Path,
-) -> Result<(usize, usize), String> {
+) -> Result<MeshExport, String> {
     let mesh = dual_contour(scene, cell_size_mm)?;
+    let mut bytes = Vec::new();
     match format {
-        ExportFormat::Obj => write_obj(&mesh, path)?,
-        ExportFormat::Stl => write_stl_binary(&mesh, path)?,
+        ExportFormat::Obj => write_obj(&mesh, &mut bytes)?,
+        ExportFormat::Stl => write_stl_binary(&mesh, &mut bytes)?,
     }
-    Ok((mesh.vertices.len(), mesh.faces.len()))
+    Ok(MeshExport {
+        bytes,
+        vertices: mesh.vertices.len(),
+        faces: mesh.faces.len(),
+    })
 }
 
 struct Mesh {
@@ -347,9 +353,7 @@ fn triangle_area2(a: u32, b: u32, c: u32, vertices: &[Vertex]) -> f32 {
     n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
 }
 
-fn write_obj(mesh: &Mesh, path: &Path) -> Result<(), String> {
-    let mut out =
-        BufWriter::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
+fn write_obj(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
     writeln!(out, "# dual contouring mesh").map_err(io_error)?;
     for v in &mesh.vertices {
         writeln!(
@@ -380,11 +384,9 @@ fn write_obj(mesh: &Mesh, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_stl_binary(mesh: &Mesh, path: &Path) -> Result<(), String> {
+fn write_stl_binary(mesh: &Mesh, out: &mut Vec<u8>) -> Result<(), String> {
     let triangle_count = u32::try_from(mesh.faces.len())
         .map_err(|_| "STLの三角形数がbinary STLの上限を超えています".to_owned())?;
-    let mut out =
-        BufWriter::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
     let mut header = [0_u8; 80];
     let description = b"Trifolae binary STL";
     header[..description.len()].copy_from_slice(description);

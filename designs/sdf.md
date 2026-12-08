@@ -152,6 +152,7 @@ smoothness(2.0, || {
 |---|---|
 | `deg2rad(degrees<Num>) -> Num` | 度数法を弧度法に変換 |
 | `hex2rgba(color<HexColor>) -> Color` | 16進カラー文字列を正規化RGBAに変換 |
+| `morph(a<SdfN>, b<SdfN>, x<Num>) -> SdfN` | sdf a,bの値をxで線形補完する xのclampは行わない |
 <!-- | `aabb(shape<SdfN>) -> BoundsN` | 形状の境界ボックスを取得 | -->
 
 ## 参考資料
