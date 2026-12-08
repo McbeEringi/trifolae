@@ -114,7 +114,7 @@ public fn grid_layer(ground: vec3<f32>, distance: f32, orthographic: bool, half_
     let y_axis_px = abs(ground.x) / max(fwidth(ground.x), 1.0e-5);
     let x_axis = 1.0 - smoothstep(0.8, 1.8, x_axis_px);
     let y_axis = 1.0 - smoothstep(0.8, 1.8, y_axis_px);
-    let world_per_pixel = 2.0 * half_height / viewport.view.y;
+    let world_per_pixel = 2.0 * half_height / viewport.reference.y;
     let glyph_height = world_per_pixel * 14.0;
     let labels = coordinate_labels(ground, viewport.visual.z, viewport.scale.z, viewport.scale.x, glyph_height);
 

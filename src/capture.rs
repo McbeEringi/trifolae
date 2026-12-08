@@ -119,6 +119,8 @@ pub(crate) async fn capture_scene(
         contents: &wgpu_layer::camera_bytes(
             width,
             height,
+            width,
+            height,
             camera,
             true,
             0.0,

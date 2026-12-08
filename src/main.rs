@@ -237,7 +237,7 @@ impl State {
 
         let resolution = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport and visual scales"),
-            size: 96,
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -245,6 +245,8 @@ impl State {
             &resolution,
             0,
             &wgpu_layer::camera_bytes(
+                config.width,
+                initial_scene_view_height,
                 config.width,
                 initial_scene_view_height,
                 initial_camera,
@@ -568,6 +570,8 @@ impl State {
             &wgpu_layer::camera_bytes(
                 render_width,
                 render_height,
+                width,
+                scene_height,
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
@@ -589,6 +593,8 @@ impl State {
             &wgpu_layer::camera_bytes(
                 render_width,
                 render_height,
+                self.config.width,
+                self.scene_view_height.min(self.config.height).max(1),
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
@@ -999,6 +1005,8 @@ impl State {
             &wgpu_layer::camera_bytes(
                 render_width,
                 render_height,
+                self.config.width,
+                scene_output_height,
                 self.camera,
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
