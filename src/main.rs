@@ -1,19 +1,19 @@
 mod capture;
-#[cfg(target_os = "linux")]
-mod desktop_theme;
 mod egui_layer;
 mod io;
 mod mesh;
+mod platform;
 mod rhai_scene;
 mod scene;
 mod sdf_map;
 mod shader;
-#[cfg(target_os = "linux")]
-mod wayland_gestures;
 mod wgpu_layer;
 mod wgpu_util;
+
+#[cfg(target_os = "linux")]
+use platform::linux::{desktop_theme, wayland_gestures};
 #[cfg(target_os = "windows")]
-mod windows_ptp;
+use platform::windows::{fullscreen as windows_fullscreen, precision_touchpad as windows_ptp};
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -1627,6 +1627,14 @@ impl ApplicationHandler<UserEvent> for App {
                 Some(Fullscreen::Borderless(state.window.current_monitor()))
             };
             state.window.set_fullscreen(fullscreen);
+            #[cfg(target_os = "windows")]
+            if state.window.fullscreen().is_some()
+                && let Err(error) = windows_fullscreen::keep_below_topmost(&state.window)
+            {
+                state.push_log(&format!(
+                    "could not keep fullscreen window below topmost windows: {error}"
+                ));
+            }
             state.redraw_requested = true;
             state.fps_refresh_only = false;
             state.window.request_redraw();
