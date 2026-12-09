@@ -943,6 +943,35 @@ impl State {
         self.update_camera();
     }
 
+    #[cfg(target_os = "windows")]
+    fn orbit_by_windows_trackpad_points(&mut self, dx: f32, dy: f32, at: Instant) {
+        const TRACKPAD_RADIANS_PER_POINT: f32 = 0.002;
+        if self
+            .last_orbit_input
+            .is_none_or(|last| at.duration_since(last) > Duration::from_millis(250))
+        {
+            self.orbit_input_distance = 0.0;
+        }
+        let elapsed = self
+            .last_orbit_input
+            .map(|last| at.duration_since(last).as_secs_f32().clamp(0.01, 0.1))
+            .unwrap_or(0.05);
+        self.camera.yaw -= dx * TRACKPAD_RADIANS_PER_POINT;
+        self.camera.pitch = (self.camera.pitch + dy * TRACKPAD_RADIANS_PER_POINT)
+            .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+        self.orbit_input_distance += dx.hypot(dy);
+        if self.orbit_input_distance >= 4.0 {
+            self.orbit_velocity = [
+                (-dx * TRACKPAD_RADIANS_PER_POINT / elapsed).clamp(-8.0, 8.0),
+                (dy * TRACKPAD_RADIANS_PER_POINT / elapsed).clamp(-8.0, 8.0),
+            ];
+        } else {
+            self.orbit_velocity = [0.0; 2];
+        }
+        self.last_orbit_input = Some(at);
+        self.update_camera();
+    }
+
     fn render(&mut self) {
         self.redraw_requested = false;
         self.advance_camera();
@@ -2018,7 +2047,11 @@ impl ApplicationHandler<UserEvent> for App {
                 continue;
             }
             if gesture.pan_points[0].abs() + gesture.pan_points[1].abs() > 0.0 {
-                state.orbit_by_trackpad_points(gesture.pan_points[0], gesture.pan_points[1]);
+                state.orbit_by_windows_trackpad_points(
+                    gesture.pan_points[0],
+                    gesture.pan_points[1],
+                    gesture.received_at,
+                );
             }
             if gesture.pinch_log != 0.0 {
                 state.zoom_by_log(gesture.pinch_log);

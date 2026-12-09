@@ -14,6 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
+    time::Instant,
 };
 
 use winit::{
@@ -34,6 +35,7 @@ pub struct Gesture {
     pub pan_points: [f32; 2],
     /// Logarithmic pinch scale; negative values zoom in.
     pub pinch_log: f32,
+    pub received_at: Instant,
 }
 
 pub struct PrecisionTouchpad {
@@ -242,6 +244,7 @@ unsafe extern "system" fn interaction_output_callback(
                 delta.translation_y * HIMETRIC_TO_POINTS,
             ],
             pinch_log: pinch_log.clamp(-0.25, 0.25),
+            received_at: Instant::now(),
         },
     );
 }
