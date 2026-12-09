@@ -127,6 +127,8 @@ struct State {
     animation_started: Instant,
     modifiers: ModifiersState,
     window: Arc<Window>,
+    #[cfg(target_os = "windows")]
+    windows_fullscreen_restore: Option<windows_fullscreen::RestoreState>,
 }
 
 #[derive(Clone, Copy)]
@@ -425,6 +427,8 @@ impl State {
             animation_started: Instant::now(),
             modifiers: ModifiersState::empty(),
             window,
+            #[cfg(target_os = "windows")]
+            windows_fullscreen_restore: None,
         }
     }
 
@@ -1618,22 +1622,33 @@ impl ApplicationHandler<UserEvent> for App {
                     if event.state == ElementState::Pressed
                         && event.logical_key == Key::Named(NamedKey::F11)
             );
-        #[cfg(not(target_os = "windows"))]
-        let windows_fullscreen_shortcut = false;
-        if mac_fullscreen_shortcut || windows_fullscreen_shortcut {
+        if mac_fullscreen_shortcut {
             let fullscreen = if state.window.fullscreen().is_some() {
                 None
             } else {
                 Some(Fullscreen::Borderless(state.window.current_monitor()))
             };
             state.window.set_fullscreen(fullscreen);
-            #[cfg(target_os = "windows")]
-            if state.window.fullscreen().is_some()
-                && let Err(error) = windows_fullscreen::keep_below_topmost(&state.window)
-            {
-                state.push_log(&format!(
-                    "could not keep fullscreen window below topmost windows: {error}"
-                ));
+            state.redraw_requested = true;
+            state.fps_refresh_only = false;
+            state.window.request_redraw();
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if windows_fullscreen_shortcut {
+            let result = if let Some(restore) = state.windows_fullscreen_restore.take() {
+                windows_fullscreen::exit(&state.window, restore)
+            } else {
+                match windows_fullscreen::enter(&state.window) {
+                    Ok(restore) => {
+                        state.windows_fullscreen_restore = Some(restore);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+            if let Err(error) = result {
+                state.push_log(&format!("Windows全画面表示を切り替えられません: {error}"));
             }
             state.redraw_requested = true;
             state.fps_refresh_only = false;
