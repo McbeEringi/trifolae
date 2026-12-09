@@ -1606,7 +1606,20 @@ impl ApplicationHandler<UserEvent> for App {
             );
         #[cfg(not(target_os = "macos"))]
         let mac_fullscreen_shortcut = false;
-        if mac_fullscreen_shortcut {
+        #[cfg(target_os = "windows")]
+        let windows_fullscreen_shortcut = !state.modifiers.control_key()
+            && !state.modifiers.super_key()
+            && !state.modifiers.shift_key()
+            && !state.modifiers.alt_key()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed
+                        && event.logical_key == Key::Named(NamedKey::F11)
+            );
+        #[cfg(not(target_os = "windows"))]
+        let windows_fullscreen_shortcut = false;
+        if mac_fullscreen_shortcut || windows_fullscreen_shortcut {
             let fullscreen = if state.window.fullscreen().is_some() {
                 None
             } else {
