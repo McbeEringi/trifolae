@@ -30,12 +30,13 @@ use winit::keyboard::ModifiersState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 #[cfg(target_os = "linux")]
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::window::Fullscreen;
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
-    window::{Fullscreen, Window, WindowId},
+    window::{Window, WindowId},
 };
 
 const MIN_CAMERA_DISTANCE: f32 = 0.5;
@@ -126,6 +127,15 @@ struct State {
     animation_started: Instant,
     modifiers: ModifiersState,
     window: Arc<Window>,
+    #[cfg(target_os = "windows")]
+    windows_borderless_restore: Option<WindowsWindowRestore>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct WindowsWindowRestore {
+    maximized: bool,
+    decorated: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -424,6 +434,8 @@ impl State {
             animation_started: Instant::now(),
             modifiers: ModifiersState::empty(),
             window,
+            #[cfg(target_os = "windows")]
+            windows_borderless_restore: None,
         }
     }
 
@@ -1617,15 +1629,31 @@ impl ApplicationHandler<UserEvent> for App {
                     if event.state == ElementState::Pressed
                         && event.logical_key == Key::Named(NamedKey::F11)
             );
-        #[cfg(not(target_os = "windows"))]
-        let windows_fullscreen_shortcut = false;
-        if mac_fullscreen_shortcut || windows_fullscreen_shortcut {
+        if mac_fullscreen_shortcut {
             let fullscreen = if state.window.fullscreen().is_some() {
                 None
             } else {
                 Some(Fullscreen::Borderless(state.window.current_monitor()))
             };
             state.window.set_fullscreen(fullscreen);
+            state.redraw_requested = true;
+            state.fps_refresh_only = false;
+            state.window.request_redraw();
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if windows_fullscreen_shortcut {
+            if let Some(restore) = state.windows_borderless_restore.take() {
+                state.window.set_maximized(restore.maximized);
+                state.window.set_decorations(restore.decorated);
+            } else {
+                state.windows_borderless_restore = Some(WindowsWindowRestore {
+                    maximized: state.window.is_maximized(),
+                    decorated: state.window.is_decorated(),
+                });
+                state.window.set_decorations(false);
+                state.window.set_maximized(true);
+            }
             state.redraw_requested = true;
             state.fps_refresh_only = false;
             state.window.request_redraw();
