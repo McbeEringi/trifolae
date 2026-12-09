@@ -12,6 +12,8 @@ mod shader;
 mod wayland_gestures;
 mod wgpu_layer;
 mod wgpu_util;
+#[cfg(target_os = "windows")]
+mod windows_ptp;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -928,13 +930,13 @@ impl State {
         self.update_camera();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn orbit_by_trackpad_points(&mut self, dx: f32, dy: f32) {
         const TRACKPAD_RADIANS_PER_POINT: f32 = 0.002;
         self.camera.yaw -= dx * TRACKPAD_RADIANS_PER_POINT;
         self.camera.pitch = (self.camera.pitch + dy * TRACKPAD_RADIANS_PER_POINT)
             .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
-        // AppKit already sends momentum-phase scroll events on macOS.
+        // AppKit supplies momentum on macOS; Windows PTP deltas are delivered directly.
         self.orbit_velocity = [0.0; 2];
         self.orbit_input_distance = 0.0;
         self.last_orbit_input = None;
@@ -1468,6 +1470,8 @@ struct App {
     gesture_listener_started: bool,
     #[cfg(target_os = "linux")]
     theme_listener_started: bool,
+    #[cfg(target_os = "windows")]
+    precision_touchpad: windows_ptp::PrecisionTouchpad,
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -1480,6 +1484,13 @@ impl ApplicationHandler<UserEvent> for App {
                 .create_window(Window::default_attributes().with_title("Trifolae"))
                 .expect("create window"),
         );
+
+        #[cfg(target_os = "windows")]
+        if !self.precision_touchpad.register_window(&window) {
+            eprintln!(
+                "Windows Precision Touchpad APIを利用できません。通常の入力にフォールバックします"
+            );
+        }
 
         #[cfg(target_os = "linux")]
         if !self.gesture_listener_started {
@@ -1528,6 +1539,9 @@ impl ApplicationHandler<UserEvent> for App {
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
         let is_cursor_move = matches!(&event, WindowEvent::CursorMoved { .. });
         let egui_response = state.egui_winit.on_window_event(&state.window, &event);
+        #[cfg(target_os = "windows")]
+        self.precision_touchpad
+            .set_ui_hovered(state.egui_ctx.is_pointer_over_egui());
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             state.modifiers = modifiers.state();
             return;
@@ -1998,6 +2012,18 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(state) = &mut self.state else {
             return;
         };
+        #[cfg(target_os = "windows")]
+        for gesture in self.precision_touchpad.take_gestures() {
+            if state.egui_ctx.is_pointer_over_egui() {
+                continue;
+            }
+            if gesture.pan_points[0].abs() + gesture.pan_points[1].abs() > 0.0 {
+                state.orbit_by_trackpad_points(gesture.pan_points[0], gesture.pan_points[1]);
+            }
+            if gesture.pinch_log != 0.0 {
+                state.zoom_by_log(gesture.pinch_log);
+            }
+        }
         let now = Instant::now();
         state.reload_scene_if_changed();
         if let Some(progress) = &state.export_progress {
@@ -2238,9 +2264,15 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
-        .expect("create event loop");
+    let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "windows")]
+    let precision_touchpad = windows_ptp::PrecisionTouchpad::new();
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        event_loop_builder.with_msg_hook(precision_touchpad.message_hook());
+    }
+    let event_loop = event_loop_builder.build().expect("create event loop");
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
@@ -2249,6 +2281,8 @@ fn main() {
         gesture_listener_started: false,
         #[cfg(target_os = "linux")]
         theme_listener_started: false,
+        #[cfg(target_os = "windows")]
+        precision_touchpad,
     };
     event_loop.run_app(&mut app).expect("run application");
 }
