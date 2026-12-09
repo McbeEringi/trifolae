@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod capture;
 mod egui_layer;
 mod io;
@@ -2194,6 +2199,15 @@ impl ApplicationHandler<UserEvent> for App {
 
 fn main() {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "windows")]
+    if args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--export" | "--capture" | "--validate-shader" | "--export-glyph-atlas"
+        )
+    }) {
+        platform::windows::console::attach_parent();
+    }
     let scene_arg = if let Some(index) = args.iter().position(|arg| arg == "--scene") {
         if index + 1 >= args.len() {
             eprintln!("--sceneにはシーンファイルのパスが必要です");
