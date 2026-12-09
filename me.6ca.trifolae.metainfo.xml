@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>me.6ca.trifolae</id>
+  <name>Trifolae</name>
+  <summary>SDF+CSG parametric CAD</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Trifolae is a parametric CAD application built around signed distance
+      fields. Describe models with Rhai, inspect them in a real-time GPU
+      viewport, and export meshes as binary STL or Wavefront OBJ.
+    </p>
+  </description>
+  <url type="homepage">https://trifolae.6ca.me</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://trifolae.6ca.me/img/bontan.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <id>trifolae.desktop</id>
+  </provides>
+</component>

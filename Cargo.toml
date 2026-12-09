@@ -3,6 +3,20 @@ name = "trifolae"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "SDF+CSG parametric CAD"
+
+[package.metadata.bundle]
+name = "Trifolae"
+identifier = "me.6ca.trifolae"
+short_description = "SDF+CSG parametric CAD"
+copyright = "Copyright © 2026 McbeEringi"
+category = "Graphics and Design"
+appimage_metainfo_path = "me.6ca.trifolae.metainfo.xml"
+
+[package.metadata.bundle.linux]
+mime_types = ["appication/x-rhai"]
+exec_args = "%f"
+use_terminal = false
 
 [dependencies]
 ab_glyph = "0.2"
