@@ -15,7 +15,8 @@ pub enum ExportFormat {
     Stl,
 }
 const PARALLEL_THRESHOLD: usize = 16_384;
-const OCTREE_LEAF_CELLS: usize = 8;
+const STL_TILE_CELLS: usize = 32;
+const OBJ_ACTIVE_LEAF_CELLS: usize = 8;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -141,6 +142,7 @@ fn stream_stl<W: Write + Seek>(
             min,
             spacing,
             lipschitz,
+            STL_TILE_CELLS,
             GridRegion {
                 min: [0; 3],
                 max: steps,
@@ -166,8 +168,7 @@ fn stream_stl<W: Write + Seek>(
     let worker_count = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(active_regions.len().max(1));
-    let (sender, receiver) =
-        std::sync::mpsc::sync_channel::<Result<TileStl, String>>(worker_count * 2);
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<TileStl, String>>(worker_count);
     let mut total_vertices = 0usize;
     let mut total_faces = 0usize;
     let mut first_error = None;
@@ -748,6 +749,7 @@ fn classify_grid_region(
     origin: [f32; 3],
     spacing: [f32; 3],
     lipschitz: f32,
+    leaf_cells: usize,
     region: GridRegion,
     active_regions: &mut Vec<GridRegion>,
 ) {
@@ -766,7 +768,7 @@ fn classify_grid_region(
         return;
     }
 
-    if (0..3).all(|axis| region.max[axis] - region.min[axis] <= OCTREE_LEAF_CELLS) {
+    if (0..3).all(|axis| region.max[axis] - region.min[axis] <= leaf_cells) {
         active_regions.push(region);
         return;
     }
@@ -783,7 +785,15 @@ fn classify_grid_region(
                 child.min[axis] = mid;
             }
         }
-        classify_grid_region(scene, origin, spacing, lipschitz, child, active_regions);
+        classify_grid_region(
+            scene,
+            origin,
+            spacing,
+            lipschitz,
+            leaf_cells,
+            child,
+            active_regions,
+        );
     }
 }
 
@@ -837,6 +847,7 @@ fn dual_contour_with_sink(
             min,
             spacing,
             lipschitz,
+            OBJ_ACTIVE_LEAF_CELLS,
             GridRegion {
                 min: [0; 3],
                 max: cell_dims,

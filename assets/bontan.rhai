@@ -10,6 +10,6 @@ smoothness(1,||{
         .color("#183c"),
         cube(50).move([0,-40/2,0]).color("#f44")
     ])
-});
+}).scale(5);
 
 
