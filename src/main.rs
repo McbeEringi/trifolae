@@ -2110,6 +2110,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         // Release the clipboard integration while the window and Wayland display are alive.
+        #[cfg(target_os = "windows")]
+        if let Some(state) = &self.state {
+            self.precision_touchpad.shutdown(&state.window);
+        }
         drop(self.state.take());
     }
 }
