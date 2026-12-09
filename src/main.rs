@@ -128,7 +128,16 @@ struct State {
     modifiers: ModifiersState,
     window: Arc<Window>,
     #[cfg(target_os = "windows")]
-    windows_fullscreen_restore: Option<windows_fullscreen::RestoreState>,
+    windows_borderless_restore: Option<WindowsWindowRestore>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct WindowsWindowRestore {
+    maximized: bool,
+    decorated: bool,
+    position: winit::dpi::PhysicalPosition<i32>,
+    size: winit::dpi::PhysicalSize<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -428,7 +437,7 @@ impl State {
             modifiers: ModifiersState::empty(),
             window,
             #[cfg(target_os = "windows")]
-            windows_fullscreen_restore: None,
+            windows_borderless_restore: None,
         }
     }
 
@@ -1636,13 +1645,60 @@ impl ApplicationHandler<UserEvent> for App {
         }
         #[cfg(target_os = "windows")]
         if windows_fullscreen_shortcut {
-            let result = if let Some(restore) = state.windows_fullscreen_restore.take() {
-                windows_fullscreen::exit(&state.window, restore)
+            let result = if let Some(restore) = state.windows_borderless_restore.take() {
+                state.window.set_maximized(false);
+                state.window.set_decorations(restore.decorated);
+                if restore.maximized {
+                    state.window.set_maximized(true);
+                } else {
+                    state.window.set_outer_position(restore.position);
+                    let _ = state.window.request_inner_size(restore.size);
+                }
+                windows_fullscreen::mark_taskbar_fullscreen(&state.window, false)
             } else {
-                match windows_fullscreen::enter(&state.window) {
-                    Ok(restore) => {
-                        state.windows_fullscreen_restore = Some(restore);
-                        Ok(())
+                let result = state
+                    .window
+                    .current_monitor()
+                    .ok_or_else(|| std::io::Error::other("current monitor is unavailable"));
+                match result {
+                    Ok(monitor) => {
+                        let restore = WindowsWindowRestore {
+                            maximized: state.window.is_maximized(),
+                            decorated: state.window.is_decorated(),
+                            position: match state.window.outer_position() {
+                                Ok(position) => position,
+                                Err(error) => {
+                                    state.push_log(&format!(
+                                        "ウィンドウ位置を取得できません: {error}"
+                                    ));
+                                    state.redraw_requested = true;
+                                    state.fps_refresh_only = false;
+                                    state.window.request_redraw();
+                                    return;
+                                }
+                            },
+                            size: state.window.inner_size(),
+                        };
+                        state.window.set_decorations(false);
+                        state.window.set_maximized(false);
+                        state.window.set_outer_position(monitor.position());
+                        let _ = state.window.request_inner_size(monitor.size());
+                        match windows_fullscreen::mark_taskbar_fullscreen(&state.window, true) {
+                            Ok(()) => {
+                                state.windows_borderless_restore = Some(restore);
+                                Ok(())
+                            }
+                            Err(error) => {
+                                state.window.set_decorations(restore.decorated);
+                                if restore.maximized {
+                                    state.window.set_maximized(true);
+                                } else {
+                                    state.window.set_outer_position(restore.position);
+                                    let _ = state.window.request_inner_size(restore.size);
+                                }
+                                Err(error)
+                            }
+                        }
                     }
                     Err(error) => Err(error),
                 }
