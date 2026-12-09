@@ -44,7 +44,7 @@ pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
     fps: f32,
     fps_limit: u32,
-    render_resolution_divisor: u32,
+    render_resolution_percent: u32,
     export_progress: Option<f32>,
     logs: &VecDeque<String>,
     camera: Camera,
@@ -57,7 +57,7 @@ pub(crate) fn show_log_panel(
     let mut guides = show_guides;
     let mut orthographic = camera.orthographic;
     let mut fps_limit = fps_limit as i32;
-    let mut render_resolution_divisor = render_resolution_divisor as i32;
+    let mut render_resolution_percent = render_resolution_percent as i32;
     let export_format_before = export_format;
     let mut export_format = export_format;
     let panel = egui::Panel::bottom("log_panel")
@@ -96,12 +96,13 @@ pub(crate) fn show_log_panel(
                 ui.separator();
                 let resolution_slider = ui.add_sized(
                     [190.0, ui.spacing().interact_size.y],
-                    egui::Slider::new(&mut render_resolution_divisor, 1..=4)
-                        .custom_formatter(|value, _| format!("1/{value:.0}"))
+                    egui::Slider::new(&mut render_resolution_percent, 20..=100)
+                        .step_by(5.0)
+                        .custom_formatter(|value, _| format!("{value:.0}%"))
                         .text("描画解像度"),
                 );
                 if resolution_slider.changed() {
-                    actions.render_resolution_divisor = Some(render_resolution_divisor as u32);
+                    actions.render_resolution_percent = Some(render_resolution_percent as u32);
                 }
                 ui.separator();
                 egui::ComboBox::from_id_salt("export_format")

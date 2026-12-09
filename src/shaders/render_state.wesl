@@ -11,12 +11,6 @@ public struct Viewport {
 @group(0) @binding(0) public var<uniform> viewport: Viewport;
 @group(0) @binding(1) public var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(2) public var glyph_sampler: sampler;
-@group(0) @binding(3) public var previous_frame: texture_2d<f32>;
-@group(0) @binding(4) public var previous_frame_sampler: sampler;
-
-public fn sample_previous_frame(uv: vec2<f32>) -> vec4<f32> {
-    return textureSample(previous_frame, previous_frame_sampler, uv);
-}
 
 public fn camera_distance_fade(distance: f32, ray_distance: f32, ray_limit: f32) -> f32 {
     let near_span = max(viewport.camera.x * 0.17632698, 0.01);

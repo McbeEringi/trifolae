@@ -3,17 +3,25 @@ use crate::Camera;
 pub(crate) struct SceneFrameTargets {
     textures: [wgpu::Texture; 2],
     views: [wgpu::TextureView; 2],
-    scene_bind_groups: [wgpu::BindGroup; 2],
-    present_bind_groups: [wgpu::BindGroup; 2],
-    write_index: usize,
+    scene_bind_group: wgpu::BindGroup,
+    present_bind_group: wgpu::BindGroup,
+    present_uniform: wgpu::Buffer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SceneTarget {
+    FullResolution,
+    Preview,
 }
 
 impl SceneFrameTargets {
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        width: u32,
-        height: u32,
+        full_width: u32,
+        full_height: u32,
+        preview_width: u32,
+        preview_height: u32,
         format: wgpu::TextureFormat,
         scene_layout: &wgpu::BindGroupLayout,
         present_layout: &wgpu::BindGroupLayout,
@@ -21,7 +29,7 @@ impl SceneFrameTargets {
         glyph_view: &wgpu::TextureView,
         glyph_sampler: &wgpu::Sampler,
     ) -> Self {
-        let make_texture = |label| {
+        let make_texture = |label: &'static str, width: u32, height: u32| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
@@ -40,75 +48,75 @@ impl SceneFrameTargets {
             })
         };
         let textures = [
-            make_texture("previous SDF frame A"),
-            make_texture("previous SDF frame B"),
+            make_texture("full-resolution SDF frame A", full_width, full_height),
+            make_texture("preview SDF frame B", preview_width, preview_height),
         ];
         let views = [
             textures[0].create_view(&Default::default()),
             textures[1].create_view(&Default::default()),
         ];
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("previous SDF frame sampler"),
+            label: Some("SDF presentation sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let scene_bind_groups = [0, 1].map(|write_index| {
-            let previous_index = 1 - write_index;
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("SDF frame and previous-frame bindings"),
-                layout: scene_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: resolution.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(glyph_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(glyph_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&views[previous_index]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
-            })
+        let scene_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF scene bindings"),
+            layout: scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: resolution.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(glyph_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(glyph_sampler),
+                },
+            ],
         });
-        let present_bind_groups = [0, 1].map(|index| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene frame presentation binding"),
-                layout: present_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&views[index]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
-            })
+        let present_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF frame presentation blend"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let present_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF preview and full-resolution presentation binding"),
+            layout: present_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&views[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&views[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: present_uniform.as_entire_binding(),
+                },
+            ],
         });
 
-        // Clear both history buffers so a future temporal shader can sample them
-        // safely from the very first frame.
+        // Start both render targets with a defined image before either is rendered.
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("initialize SDF frame history"),
+            label: Some("initialize SDF render targets"),
         });
         for view in &views {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear SDF history buffer"),
+                label: Some("clear SDF render target"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -129,30 +137,39 @@ impl SceneFrameTargets {
         Self {
             textures,
             views,
-            scene_bind_groups,
-            present_bind_groups,
-            write_index: 0,
+            scene_bind_group,
+            present_bind_group,
+            present_uniform,
         }
     }
 
-    pub(crate) fn write_view(&self) -> &wgpu::TextureView {
-        &self.views[self.write_index]
+    pub(crate) fn view(&self, target: SceneTarget) -> &wgpu::TextureView {
+        &self.views[Self::index(target)]
     }
 
-    pub(crate) fn write_bind_group(&self) -> &wgpu::BindGroup {
-        &self.scene_bind_groups[self.write_index]
+    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.scene_bind_group
     }
 
     pub(crate) fn present_bind_group(&self) -> &wgpu::BindGroup {
-        &self.present_bind_groups[self.write_index]
+        &self.present_bind_group
     }
 
-    pub(crate) fn last_texture(&self) -> &wgpu::Texture {
-        &self.textures[1 - self.write_index]
+    pub(crate) fn texture(&self, target: SceneTarget) -> &wgpu::Texture {
+        &self.textures[Self::index(target)]
     }
 
-    pub(crate) fn advance(&mut self) {
-        self.write_index = 1 - self.write_index;
+    pub(crate) fn set_full_resolution_blend(&self, queue: &wgpu::Queue, blend: f32) {
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(&blend.clamp(0.0, 1.0).to_ne_bytes());
+        queue.write_buffer(&self.present_uniform, 0, &bytes);
+    }
+
+    fn index(target: SceneTarget) -> usize {
+        match target {
+            SceneTarget::FullResolution => 0,
+            SceneTarget::Preview => 1,
+        }
     }
 }
 
@@ -176,7 +193,27 @@ pub(crate) fn create_present_pipeline(
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
                 count: None,
             },
         ],
@@ -190,8 +227,10 @@ pub(crate) fn create_present_pipeline(
         label: Some("scene presentation shader"),
         source: wgpu::ShaderSource::Wgsl(
             r#"
-@group(0) @binding(0) var source_image: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
+@group(0) @binding(0) var full_resolution_image: texture_2d<f32>;
+@group(0) @binding(1) var preview_image: texture_2d<f32>;
+@group(0) @binding(2) var source_sampler: sampler;
+@group(0) @binding(3) var<uniform> presentation: vec4<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -210,7 +249,9 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(source_image, source_sampler, input.uv);
+    let preview = textureSample(preview_image, source_sampler, input.uv);
+    let full_resolution = textureSample(full_resolution_image, source_sampler, input.uv);
+    return mix(preview, full_resolution, presentation.x);
 }
 "#
             .into(),

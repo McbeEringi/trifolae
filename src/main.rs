@@ -40,6 +40,7 @@ const MIN_CAMERA_DISTANCE: f32 = 0.5;
 const MAX_CAMERA_DISTANCE: f32 = 5000.0;
 const MAX_CAMERA_PITCH: f32 = std::f32::consts::FRAC_PI_2;
 const REFERENCE_CUBE_SIZE_MM: f32 = 50.0;
+const QUALITY_FADE_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TouchGesture {
@@ -108,7 +109,11 @@ struct State {
     next_fps_update_at: Instant,
     fps: f32,
     fps_limit: u32,
-    render_resolution_divisor: u32,
+    render_resolution_percent: u32,
+    preview_valid: bool,
+    full_resolution_valid: bool,
+    quality_fade_started: Option<Instant>,
+    capture_pending: bool,
     export_format: mesh::ExportFormat,
     export_path: Option<PathBuf>,
     scene_revision: u64,
@@ -147,7 +152,7 @@ pub(crate) enum CameraView {
 pub(crate) struct PanelActions {
     pub(crate) reset_camera: bool,
     pub(crate) fps_limit: Option<u32>,
-    pub(crate) render_resolution_divisor: Option<u32>,
+    pub(crate) render_resolution_percent: Option<u32>,
     pub(crate) fov_degrees: Option<f32>,
     pub(crate) orthographic: Option<bool>,
     pub(crate) show_guides: Option<bool>,
@@ -299,22 +304,6 @@ impl State {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
             ],
         });
         let (present_bind_group_layout, present_pipeline) =
@@ -322,6 +311,8 @@ impl State {
         let frame_targets = wgpu_layer::SceneFrameTargets::new(
             &device,
             &queue,
+            config.width,
+            initial_scene_view_height,
             config.width,
             initial_scene_view_height,
             config.format,
@@ -416,7 +407,11 @@ impl State {
             next_fps_update_at: Instant::now() + Duration::from_millis(250),
             fps: 0.0,
             fps_limit: 60,
-            render_resolution_divisor: 1,
+            render_resolution_percent: 50,
+            preview_valid: false,
+            full_resolution_valid: false,
+            quality_fade_started: None,
+            capture_pending: false,
             export_format: mesh::ExportFormat::Stl,
             export_path: None,
             scene_revision: 0,
@@ -514,6 +509,7 @@ impl State {
         );
         self.current_functions = scene_function;
         self.scene = scene;
+        self.fit_camera_to_scene();
         self.camera.morph = 0.0;
         self.morph_started = Instant::now();
         self.update_camera();
@@ -596,6 +592,9 @@ impl State {
     }
 
     fn update_camera(&mut self) {
+        self.preview_valid = false;
+        self.full_resolution_valid = false;
+        self.quality_fade_started = None;
         let (render_width, render_height) = self.render_dimensions(
             self.config.width,
             self.scene_view_height.min(self.config.height).max(1),
@@ -619,12 +618,14 @@ impl State {
     }
 
     fn recreate_frame_targets(&mut self, width: u32, height: u32) {
-        let (render_width, render_height) = self.render_dimensions(width, height);
+        let (preview_width, preview_height) = self.render_dimensions(width, height);
         self.frame_targets = wgpu_layer::SceneFrameTargets::new(
             &self.device,
             &self.queue,
-            render_width,
-            render_height,
+            width,
+            height,
+            preview_width,
+            preview_height,
             self.config.format,
             &self.scene_bind_group_layout,
             &self.present_bind_group_layout,
@@ -632,26 +633,54 @@ impl State {
             &self.glyph_view,
             &self.glyph_sampler,
         );
+        self.full_resolution_valid = false;
+        self.preview_valid = false;
+        self.quality_fade_started = None;
     }
 
     fn render_dimensions(&self, width: u32, height: u32) -> (u32, u32) {
-        let divisor = self.render_resolution_divisor.max(1);
+        let percent = self.render_resolution_percent.clamp(20, 100);
         (
-            width.div_ceil(divisor).max(1),
-            height.div_ceil(divisor).max(1),
+            width.saturating_mul(percent).div_ceil(100).max(1),
+            height.saturating_mul(percent).div_ceil(100).max(1),
         )
     }
 
-    fn capture_viewport_to_clipboard(&mut self) {
-        let texture = self.frame_targets.last_texture();
-        let (width, height) = self.render_dimensions(
+    fn fit_camera_to_scene(&mut self) {
+        let (minimum, maximum) = self.scene.bounds();
+        self.camera.target = std::array::from_fn(|axis| (minimum[axis] + maximum[axis]) * 0.5);
+        let scene_size = (0..3)
+            .map(|axis| maximum[axis] - minimum[axis])
+            .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
+        let scene_height = self.scene_view_height.min(self.config.height).max(1);
+        self.camera.distance = wgpu_layer::fit_distance_for_cube(
+            self.camera,
             self.config.width,
-            self.scene_view_height.min(self.config.height).max(1),
+            scene_height,
+            scene_size,
+            0.72,
         );
+        let focal_scale = 1.0 / (self.camera.fov_degrees.to_radians() * 0.5).tan();
+        self.camera.ortho_half_height = self.camera.distance / focal_scale;
+        self.camera.morph = 1.0;
+        self.reset_camera = self.camera;
+    }
+
+    fn capture_viewport_to_clipboard(&mut self) {
+        self.capture_pending = true;
+        self.redraw_requested = true;
+        self.fps_refresh_only = false;
+        self.window.request_redraw();
+    }
+
+    fn copy_full_resolution_to_clipboard(&mut self) {
+        let width = self.config.width;
+        let height = self.scene_view_height.min(self.config.height).max(1);
         match capture::read_texture_rgba(
             &self.device,
             &self.queue,
-            texture,
+            self.frame_targets
+                .texture(wgpu_layer::SceneTarget::FullResolution),
             width,
             height,
             self.config.format,
@@ -942,7 +971,7 @@ impl State {
                 ui,
                 self.fps,
                 self.fps_limit,
-                self.render_resolution_divisor,
+                self.render_resolution_percent,
                 export_progress,
                 &self.logs,
                 self.camera,
@@ -984,9 +1013,9 @@ impl State {
             self.next_frame_at = Instant::now();
             self.redraw_requested = true;
         }
-        if let Some(divisor) = panel_actions.render_resolution_divisor {
-            if self.render_resolution_divisor != divisor {
-                self.render_resolution_divisor = divisor;
+        if let Some(percent) = panel_actions.render_resolution_percent {
+            if self.render_resolution_percent != percent {
+                self.render_resolution_percent = percent;
                 self.recreate_frame_targets(
                     self.config.width,
                     self.scene_view_height.min(self.config.height).max(1),
@@ -1012,25 +1041,7 @@ impl State {
         if let Some(format) = panel_actions.export_format {
             self.export_format = format;
         }
-        let (render_width, render_height) = self.render_dimensions(
-            self.config.width,
-            self.scene_view_height.min(self.config.height).max(1),
-        );
         let scene_output_height = self.scene_view_height.min(self.config.height).max(1);
-        self.queue.write_buffer(
-            &self.resolution,
-            0,
-            &wgpu_layer::camera_bytes(
-                render_width,
-                render_height,
-                self.config.width,
-                scene_output_height,
-                self.camera,
-                self.show_guides,
-                self.animation_started.elapsed().as_secs_f32(),
-                self.egui_ctx.global_style().visuals.panel_fill,
-            ),
-        );
         self.egui_winit
             .handle_platform_output(&self.window, output.platform_output);
         let paint_jobs = self
@@ -1059,11 +1070,50 @@ impl State {
             &paint_jobs,
             &screen_descriptor,
         );
-        {
+        let camera_moving = self.dragging
+            || self.panning
+            || self.orbit_velocity[0].abs() >= 0.005
+            || self.orbit_velocity[1].abs() >= 0.005
+            || self.zoom_velocity.abs() >= 0.002;
+        let interaction_active = self.animation_active || self.camera.morph < 1.0 || camera_moving;
+        let scene_target = if self.capture_pending {
+            Some(wgpu_layer::SceneTarget::FullResolution)
+        } else if !self.preview_valid {
+            Some(wgpu_layer::SceneTarget::Preview)
+        } else if !interaction_active && !self.full_resolution_valid {
+            Some(wgpu_layer::SceneTarget::FullResolution)
+        } else {
+            None
+        };
+        let count_frame = !self.fps_refresh_only;
+        let (scene_width, scene_height) = match scene_target {
+            Some(wgpu_layer::SceneTarget::FullResolution) => {
+                (self.config.width, scene_output_height)
+            }
+            Some(wgpu_layer::SceneTarget::Preview) => {
+                self.render_dimensions(self.config.width, scene_output_height)
+            }
+            None => (1, 1),
+        };
+        if let Some(target) = scene_target {
+            self.queue.write_buffer(
+                &self.resolution,
+                0,
+                &wgpu_layer::camera_bytes(
+                    scene_width,
+                    scene_height,
+                    self.config.width,
+                    scene_output_height,
+                    self.camera,
+                    self.show_guides,
+                    self.animation_started.elapsed().as_secs_f32(),
+                    self.egui_ctx.global_style().visuals.panel_fill,
+                ),
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ray-marched SDF"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: self.frame_targets.write_view(),
+                    view: self.frame_targets.view(target),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1077,22 +1127,30 @@ impl State {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, self.frame_targets.write_bind_group(), &[]);
-            pass.set_viewport(
-                0.0,
-                0.0,
-                render_width as f32,
-                render_height as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(0, 0, render_width, render_height);
+            pass.set_bind_group(0, self.frame_targets.bind_group(), &[]);
+            pass.set_viewport(0.0, 0.0, scene_width as f32, scene_height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, scene_width, scene_height);
             pass.draw(0..3, 0..1);
-            if !self.fps_refresh_only {
-                self.wgpu_frames += 1;
-            }
         }
         self.fps_refresh_only = false;
+        let now = Instant::now();
+        let full_resolution_blend =
+            if matches!(scene_target, Some(wgpu_layer::SceneTarget::FullResolution)) {
+                if self.preview_valid { 0.0 } else { 1.0 }
+            } else if self.full_resolution_valid {
+                self.quality_fade_started
+                    .map(|started| {
+                        let t = (now.duration_since(started).as_secs_f32()
+                            / QUALITY_FADE_DURATION.as_secs_f32())
+                        .clamp(0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    })
+                    .unwrap_or(1.0)
+            } else {
+                0.0
+            };
+        self.frame_targets
+            .set_full_resolution_blend(&self.queue, full_resolution_blend);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present SDF scene frame"),
@@ -1123,6 +1181,9 @@ impl State {
             pass.set_scissor_rect(0, 0, self.config.width, scene_output_height);
             pass.draw(0..3, 0..1);
         }
+        if count_frame {
+            self.wgpu_frames += 1;
+        }
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("egui overlay"),
@@ -1145,7 +1206,26 @@ impl State {
         }
         self.queue
             .submit(callback_buffers.into_iter().chain([encoder.finish()]));
-        self.frame_targets.advance();
+        match scene_target {
+            Some(wgpu_layer::SceneTarget::Preview) => self.preview_valid = true,
+            Some(wgpu_layer::SceneTarget::FullResolution) => {
+                self.full_resolution_valid = true;
+                self.quality_fade_started = self.preview_valid.then(Instant::now);
+            }
+            None => {}
+        }
+        if self.capture_pending
+            && matches!(scene_target, Some(wgpu_layer::SceneTarget::FullResolution))
+        {
+            self.capture_pending = false;
+            self.copy_full_resolution_to_clipboard();
+        }
+        if self
+            .quality_fade_started
+            .is_some_and(|started| started.elapsed() >= QUALITY_FADE_DURATION)
+        {
+            self.quality_fade_started = None;
+        }
         for id in &output.textures_delta.free {
             self.egui_renderer.free_texture(id);
         }
@@ -1949,7 +2029,24 @@ impl ApplicationHandler<UserEvent> for App {
             && (state.orbit_velocity[0].abs() >= 0.005
                 || state.orbit_velocity[1].abs() >= 0.005
                 || state.zoom_velocity.abs() >= 0.002);
-        let continuous = state.animation_active || state.camera.morph < 1.0 || camera_moving;
+        let interaction_active = state.animation_active
+            || state.camera.morph < 1.0
+            || state.dragging
+            || state.panning
+            || camera_moving;
+        let fading_to_full_resolution = state
+            .quality_fade_started
+            .is_some_and(|started| started.elapsed() < QUALITY_FADE_DURATION);
+        let full_resolution_pending =
+            !interaction_active && state.preview_valid && !state.full_resolution_valid;
+        let continuous = state.animation_active
+            || state.camera.morph < 1.0
+            || camera_moving
+            || fading_to_full_resolution;
+        if full_resolution_pending {
+            state.redraw_requested = true;
+            state.fps_refresh_only = false;
+        }
         if continuous {
             state.redraw_requested = true;
             state.fps_refresh_only = false;
