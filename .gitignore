@@ -4,3 +4,4 @@ target/
 !assets/
 *.obj
 *.stl
+.DS_Store
