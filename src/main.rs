@@ -1960,7 +1960,7 @@ struct App {
     #[cfg(target_os = "windows")]
     precision_touchpad: windows_ptp::PrecisionTouchpad,
     #[cfg(target_os = "macos")]
-    _open_files_delegate: platform::macos::open_files::OpenFilesDelegate,
+    _open_files_handler: platform::macos::open_files::OpenFilesHandler,
 }
 
 impl App {
@@ -3008,8 +3008,8 @@ fn main() {
     }
     let event_loop = event_loop_builder.build().expect("create event loop");
     #[cfg(target_os = "macos")]
-    let open_files_delegate =
-        platform::macos::open_files::OpenFilesDelegate::install(event_loop.create_proxy());
+    let open_files_handler =
+        platform::macos::open_files::OpenFilesHandler::install(event_loop.create_proxy());
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
@@ -3026,7 +3026,7 @@ fn main() {
         #[cfg(target_os = "windows")]
         precision_touchpad,
         #[cfg(target_os = "macos")]
-        _open_files_delegate: open_files_delegate,
+        _open_files_handler: open_files_handler,
     };
     event_loop.run_app(&mut app).expect("run application");
 }
