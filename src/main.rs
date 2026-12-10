@@ -17,7 +17,7 @@ mod wgpu_layer;
 mod wgpu_util;
 
 #[cfg(target_os = "linux")]
-use platform::linux::{desktop_theme, wayland_gestures};
+use platform::linux::{desktop_theme, wayland_input};
 #[cfg(target_os = "windows")]
 use platform::windows::precision_touchpad as windows_ptp;
 
@@ -35,7 +35,9 @@ use winit::keyboard::ModifiersState;
 #[cfg(target_os = "macos")]
 use winit::keyboard::{KeyCode, PhysicalKey};
 #[cfg(target_os = "linux")]
-use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::raw_window_handle::{
+    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 use winit::window::Fullscreen;
 use winit::{
     application::ApplicationHandler,
@@ -1935,6 +1937,12 @@ enum UserEvent {
     WaylandPinch(f32, TouchPhase),
     #[cfg(target_os = "linux")]
     ThemeChanged(desktop_theme::Scheme),
+    #[cfg(target_os = "linux")]
+    WaylandDndHover(bool),
+    #[cfg(target_os = "linux")]
+    WaylandDndDrop(Vec<PathBuf>),
+    #[cfg(target_os = "macos")]
+    MacOpenFiles(Vec<PathBuf>),
 }
 
 struct App {
@@ -1943,13 +1951,41 @@ struct App {
     startup_error: Option<String>,
     startup_editor_path: Option<PathBuf>,
     dropped_scene_candidates: Vec<PathBuf>,
+    pending_external_open_files: Vec<PathBuf>,
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
-    gesture_listener_started: bool,
-    #[cfg(target_os = "linux")]
     theme_listener_started: bool,
+    #[cfg(target_os = "linux")]
+    wayland_input_listener_started: bool,
     #[cfg(target_os = "windows")]
     precision_touchpad: windows_ptp::PrecisionTouchpad,
+    #[cfg(target_os = "macos")]
+    _open_files_delegate: platform::macos::open_files::OpenFilesDelegate,
+}
+
+impl App {
+    fn open_received_scene(&mut self, path: PathBuf) {
+        if !is_rhai_scene_file(&path) {
+            return;
+        }
+        let Some(state) = &mut self.state else {
+            self.pending_external_open_files.push(path);
+            return;
+        };
+        match io::open_scene(Some(path.clone())) {
+            Ok(scene_input) => {
+                state.install_scene_input(scene_input);
+                state.open_external_editor(&path);
+            }
+            Err(error) => {
+                eprintln!("シーンを開けません: {error}");
+                state.push_log(&format!("シーンを開けません: {error}"));
+                state.redraw_requested = true;
+                state.fps_refresh_only = false;
+                state.window.request_redraw();
+            }
+        }
+    }
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -1971,22 +2007,35 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         #[cfg(target_os = "linux")]
-        if !self.gesture_listener_started {
-            if let Ok(handle) = window.display_handle() {
-                if let RawDisplayHandle::Wayland(display) = handle.as_raw() {
-                    let proxy = self.event_loop_proxy.clone();
-                    match wayland_gestures::listen(display.display, move |change, phase| {
-                        let _ = proxy.send_event(UserEvent::WaylandPinch(change, phase));
-                    }) {
-                        Ok(()) => {
-                            self.gesture_listener_started = true;
-                            eprintln!("Waylandタッチパッドのピンチ操作を有効にしました");
-                        }
-                        Err(error) => {
-                            eprintln!("Waylandタッチパッドジェスチャを初期化できません: {error}")
-                        }
+        if !self.wayland_input_listener_started
+            && let (Ok(display_handle), Ok(window_handle)) =
+                (window.display_handle(), window.window_handle())
+            && let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
+                (display_handle.as_raw(), window_handle.as_raw())
+        {
+            let proxy = self.event_loop_proxy.clone();
+            match wayland_input::listen(display.display, surface.surface, move |event| {
+                let user_event = match event {
+                    wayland_input::Event::Capabilities { dnd, gestures } => {
+                        eprintln!(
+                            "Wayland入力を有効にしました (DnD: {}, ジェスチャ: {})",
+                            if dnd { "有効" } else { "無効" },
+                            if gestures { "有効" } else { "無効" }
+                        );
+                        return;
                     }
+                    wayland_input::Event::Hovered(hovered) => UserEvent::WaylandDndHover(hovered),
+                    wayland_input::Event::Dropped(paths) => UserEvent::WaylandDndDrop(paths),
+                    wayland_input::Event::Pinch(change, phase) => {
+                        UserEvent::WaylandPinch(change, phase)
+                    }
+                };
+                let _ = proxy.send_event(user_event);
+            }) {
+                Ok(()) => {
+                    self.wayland_input_listener_started = true;
                 }
+                Err(error) => eprintln!("Wayland入力を初期化できません: {error}"),
             }
         }
 
@@ -2002,6 +2051,12 @@ impl ApplicationHandler<UserEvent> for App {
         )));
         if let (Some(state), Some(path)) = (&mut self.state, self.startup_editor_path.take()) {
             state.open_external_editor(&path);
+        }
+        if let Some(path) = std::mem::take(&mut self.pending_external_open_files)
+            .into_iter()
+            .find(|path| is_rhai_scene_file(path))
+        {
+            self.open_received_scene(path);
         }
         #[cfg(target_os = "linux")]
         if !self.theme_listener_started {
@@ -2583,6 +2638,43 @@ impl ApplicationHandler<UserEvent> for App {
                     state.window.request_redraw();
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::MacOpenFiles(paths) => {
+                if let Some(path) = paths.into_iter().find(|path| is_rhai_scene_file(path)) {
+                    self.open_received_scene(path);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            UserEvent::WaylandDndHover(hovered) => {
+                if let Some(state) = &mut self.state {
+                    if state.file_drop_hovered != hovered {
+                        state.file_drop_hovered = hovered;
+                        state.redraw_requested = true;
+                        state.fps_refresh_only = false;
+                        state.window.request_redraw();
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            UserEvent::WaylandDndDrop(paths) => {
+                let received_paths = !paths.is_empty();
+                if let Some(path) = paths.into_iter().find(|path| is_rhai_scene_file(path)) {
+                    self.open_received_scene(path);
+                } else {
+                    let message = if received_paths {
+                        "ドロップされた項目にRhaiシーン(.rhai)がありません"
+                    } else {
+                        "ドロップされたファイルのURIを受信できませんでした"
+                    };
+                    eprintln!("{message}");
+                    if let Some(state) = &mut self.state {
+                        state.push_log(message);
+                        state.redraw_requested = true;
+                        state.fps_refresh_only = false;
+                        state.window.request_redraw();
+                    }
+                }
+            }
         }
     }
 
@@ -2915,19 +3007,26 @@ fn main() {
         event_loop_builder.with_msg_hook(precision_touchpad.message_hook());
     }
     let event_loop = event_loop_builder.build().expect("create event loop");
+    #[cfg(target_os = "macos")]
+    let open_files_delegate =
+        platform::macos::open_files::OpenFilesDelegate::install(event_loop.create_proxy());
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
         startup_error,
         startup_editor_path,
         dropped_scene_candidates: Vec::new(),
+        pending_external_open_files: Vec::new(),
         event_loop_proxy: event_loop.create_proxy(),
         #[cfg(target_os = "linux")]
-        gesture_listener_started: false,
         #[cfg(target_os = "linux")]
         theme_listener_started: false,
+        #[cfg(target_os = "linux")]
+        wayland_input_listener_started: false,
         #[cfg(target_os = "windows")]
         precision_touchpad,
+        #[cfg(target_os = "macos")]
+        _open_files_delegate: open_files_delegate,
     };
     event_loop.run_app(&mut app).expect("run application");
 }
