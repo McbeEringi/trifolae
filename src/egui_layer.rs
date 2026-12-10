@@ -40,6 +40,22 @@ pub(crate) fn show_welcome_dialog(
     action
 }
 
+pub(crate) fn show_file_drop_overlay(ctx: &egui::Context) {
+    let rect = ctx.input(|input| input.content_rect());
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("file_drop_overlay"),
+    ));
+    painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "シーンを開く",
+        egui::FontId::proportional(28.0),
+        egui::Color32::WHITE,
+    );
+}
+
 pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
     fps: f32,

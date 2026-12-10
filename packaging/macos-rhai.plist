@@ -1,0 +1,37 @@
+<key>UTImportedTypeDeclarations</key>
+<array>
+    <dict>
+        <key>UTTypeIdentifier</key>
+        <string>me.6ca.trifolae.rhai-script</string>
+        <key>UTTypeDescription</key>
+        <string>Rhai Scene Script</string>
+        <key>UTTypeConformsTo</key>
+        <array>
+            <string>public.script</string>
+        </array>
+        <key>UTTypeTagSpecification</key>
+        <dict>
+            <key>public.filename-extension</key>
+            <array>
+                <string>rhai</string>
+            </array>
+            <key>public.mime-type</key>
+            <string>application/x-rhai</string>
+        </dict>
+    </dict>
+</array>
+<key>CFBundleDocumentTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeName</key>
+        <string>Rhai Scene Script</string>
+        <key>CFBundleTypeRole</key>
+        <string>Editor</string>
+        <key>LSHandlerRank</key>
+        <string>Alternate</string>
+        <key>LSItemContentTypes</key>
+        <array>
+            <string>me.6ca.trifolae.rhai-script</string>
+        </array>
+    </dict>
+</array>

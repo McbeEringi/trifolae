@@ -4,6 +4,7 @@
 )]
 
 mod capture;
+mod editor;
 mod egui_layer;
 mod io;
 mod mesh;
@@ -109,6 +110,7 @@ struct State {
     scene_view_height: u32,
     scene_input: io::SceneInput,
     welcome_open: bool,
+    file_drop_hovered: bool,
     file_dialog_busy: bool,
     export_busy: bool,
     export_progress: Option<Arc<AtomicU32>>,
@@ -276,6 +278,12 @@ fn camera_keys_released_by_event(event: &winit::event::KeyEvent) -> Vec<CameraKe
     }
 }
 
+fn is_rhai_scene_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("rhai"))
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Self {
@@ -295,6 +303,7 @@ impl State {
     async fn new(
         window: Arc<Window>,
         scene_input: io::SceneInput,
+        startup_error: Option<String>,
         event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     ) -> Self {
         let size = window.inner_size();
@@ -379,6 +388,10 @@ impl State {
         if let Some(error) = initial_scene_error {
             eprintln!("シーン記述のエラー（監視を継続し、前回表示用のシーンを表示）: {error}");
             logs.push_back(format!("シーン記述のエラー: {error}"));
+        }
+        if let Some(error) = startup_error {
+            eprintln!("起動時のシーンファイルを開けません: {error}");
+            logs.push_back(format!("起動時のシーンファイルを開けません: {error}"));
         }
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -478,6 +491,7 @@ impl State {
             scene_view_height: initial_scene_view_height,
             scene_input,
             welcome_open,
+            file_drop_hovered: false,
             file_dialog_busy: false,
             export_busy: false,
             export_progress: None,
@@ -635,6 +649,21 @@ impl State {
         self.camera.morph = 0.0;
         self.morph_started = Instant::now();
         self.update_camera();
+    }
+
+    fn open_external_editor(&mut self, path: &std::path::Path) {
+        match editor::open_scene(path) {
+            Ok(Some(executable)) => {
+                let message = format!("外部エディタを起動しました: {executable}");
+                eprintln!("{message}");
+                self.push_log(&message);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("{error}");
+                self.push_log(&error);
+            }
+        }
     }
 
     fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
@@ -1386,6 +1415,9 @@ impl State {
                 &mut self.welcome_open,
                 self.file_dialog_busy,
             );
+            if self.file_drop_hovered {
+                egui_layer::show_file_drop_overlay(&self.egui_ctx);
+            }
         });
         if let Some(action) = welcome_action {
             self.launch_scene_dialog(action);
@@ -1908,6 +1940,9 @@ enum UserEvent {
 struct App {
     state: Option<State>,
     scene_input: Option<io::SceneInput>,
+    startup_error: Option<String>,
+    startup_editor_path: Option<PathBuf>,
+    dropped_scene_candidates: Vec<PathBuf>,
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
     gesture_listener_started: bool,
@@ -1962,8 +1997,12 @@ impl ApplicationHandler<UserEvent> for App {
         self.state = Some(pollster::block_on(State::new(
             window,
             scene_input,
+            self.startup_error.take(),
             self.event_loop_proxy.clone(),
         )));
+        if let (Some(state), Some(path)) = (&mut self.state, self.startup_editor_path.take()) {
+            state.open_external_editor(&path);
+        }
         #[cfg(target_os = "linux")]
         if !self.theme_listener_started {
             let proxy = self.event_loop_proxy.clone();
@@ -2004,6 +2043,38 @@ impl ApplicationHandler<UserEvent> for App {
             }
             state.redraw_requested = true;
             state.fps_refresh_only = false;
+        }
+        match &event {
+            WindowEvent::HoveredFile(path) => {
+                let hovered = is_rhai_scene_file(path);
+                if state.file_drop_hovered != hovered {
+                    state.file_drop_hovered = hovered;
+                    state.redraw_requested = true;
+                    state.fps_refresh_only = false;
+                    state.window.request_redraw();
+                }
+                return;
+            }
+            WindowEvent::HoveredFileCancelled => {
+                if state.file_drop_hovered {
+                    state.file_drop_hovered = false;
+                    state.redraw_requested = true;
+                    state.fps_refresh_only = false;
+                    state.window.request_redraw();
+                }
+                return;
+            }
+            WindowEvent::DroppedFile(path) => {
+                if is_rhai_scene_file(path) {
+                    self.dropped_scene_candidates.push(path.clone());
+                }
+                state.file_drop_hovered = false;
+                state.redraw_requested = true;
+                state.fps_refresh_only = false;
+                state.window.request_redraw();
+                return;
+            }
+            _ => {}
         }
         #[cfg(target_os = "linux")]
         let linux_quit_shortcut = state.modifiers.control_key()
@@ -2516,6 +2587,31 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let dropped_candidates = std::mem::take(&mut self.dropped_scene_candidates);
+        if let Some(path) = dropped_candidates
+            .into_iter()
+            .find(|path| is_rhai_scene_file(path))
+        {
+            match io::open_scene(Some(path.clone())) {
+                Ok(scene_input) => {
+                    if let Some(state) = &mut self.state {
+                        state.install_scene_input(scene_input);
+                        state.open_external_editor(&path);
+                        state.file_drop_hovered = false;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("ドロップしたシーンを開けません: {error}");
+                    if let Some(state) = &mut self.state {
+                        state.push_log(&format!("ドロップしたシーンを開けません: {error}"));
+                        state.file_drop_hovered = false;
+                        state.redraw_requested = true;
+                        state.fps_refresh_only = false;
+                        state.window.request_redraw();
+                    }
+                }
+            }
+        }
         let Some(state) = &mut self.state else {
             return;
         };
@@ -2792,12 +2888,23 @@ fn main() {
         }
         return;
     }
-    let scene_input = match io::open_scene(scene_arg) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
+    let (scene_input, startup_error, startup_editor_path) = match scene_arg {
+        Some(path) => match io::open_scene(Some(path.clone())) {
+            Ok(input) => {
+                let editor_path = is_rhai_scene_file(&path).then_some(path);
+                (input, None, editor_path)
+            }
+            Err(error) => (
+                io::open_scene(None).expect("create default scene"),
+                Some(error),
+                None,
+            ),
+        },
+        None => (
+            io::open_scene(None).expect("create default scene"),
+            None,
+            None,
+        ),
     };
     let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "windows")]
@@ -2811,6 +2918,9 @@ fn main() {
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
+        startup_error,
+        startup_editor_path,
+        dropped_scene_candidates: Vec::new(),
         event_loop_proxy: event_loop.create_proxy(),
         #[cfg(target_os = "linux")]
         gesture_listener_started: false,

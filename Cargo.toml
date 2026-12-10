@@ -12,11 +12,15 @@ short_description = "SDF+CSG parametric CAD"
 copyright = "Copyright © 2026 McbeEringi"
 category = "Graphics and Design"
 appimage_metainfo_path = "me.6ca.trifolae.metainfo.xml"
+resources = ["packaging/application-x-rhai.xml"]
 
 [package.metadata.bundle.linux]
-mime_types = ["appication/x-rhai"]
+mime_types = ["application/x-rhai"]
 exec_args = "%f"
 use_terminal = false
+
+[package.metadata.bundle.osx]
+info_plist_exts = ["packaging/macos-rhai.plist"]
 
 [dependencies]
 ab_glyph = "0.2"
@@ -30,6 +34,7 @@ wgpu = "30"
 winit = "0.30"
 wesl = "0.6"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+toml = "1.2"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = "3.7"

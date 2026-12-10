@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-rhai">
+    <comment>Rhai scene script</comment>
+    <glob pattern="*.rhai"/>
+  </mime-type>
+</mime-info>
