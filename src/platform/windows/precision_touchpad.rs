@@ -36,6 +36,7 @@ pub struct Gesture {
     /// Logarithmic pinch scale; negative values zoom in.
     pub pinch_log: f32,
     pub received_at: Instant,
+    pub ended: bool,
 }
 
 pub struct PrecisionTouchpad {
@@ -197,7 +198,8 @@ fn enqueue_gesture(gestures: &Mutex<VecDeque<Gesture>>, gesture: Gesture) {
     {
         return;
     }
-    if gesture.pan_points[0].abs() + gesture.pan_points[1].abs() < 0.001
+    if !gesture.ended
+        && gesture.pan_points[0].abs() + gesture.pan_points[1].abs() < 0.001
         && gesture.pinch_log.abs() < 0.0001
     {
         return;
@@ -236,6 +238,7 @@ unsafe extern "system" fn interaction_output_callback(
     } else {
         0.0
     };
+    let ended = output.interaction_flags & INTERACTION_FLAG_END != 0;
     enqueue_gesture(
         queue,
         Gesture {
@@ -245,6 +248,7 @@ unsafe extern "system" fn interaction_output_callback(
             ],
             pinch_log: pinch_log.clamp(-0.25, 0.25),
             received_at: Instant::now(),
+            ended,
         },
     );
 }
@@ -488,6 +492,7 @@ struct InteractionContextConfiguration {
 }
 
 const INTERACTION_ID_MANIPULATION: u32 = 1;
+const INTERACTION_FLAG_END: u32 = 2;
 const INTERACTION_FLAG_CANCEL: u32 = 4;
 const CONFIG_MANIPULATION: u32 = 0x0001;
 const CONFIG_TRANSLATION_X: u32 = 0x0002;
