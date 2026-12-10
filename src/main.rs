@@ -1965,7 +1965,11 @@ struct App {
 
 impl App {
     fn open_received_scene(&mut self, path: PathBuf) {
+        #[cfg(target_os = "macos")]
+        eprintln!("[mac-open] opening scene path: {path:?}");
         if !is_rhai_scene_file(&path) {
+            #[cfg(target_os = "macos")]
+            eprintln!("[mac-open] ignored path with unsupported extension");
             return;
         }
         let Some(state) = &mut self.state else {
@@ -1976,6 +1980,8 @@ impl App {
             Ok(scene_input) => {
                 state.install_scene_input(scene_input);
                 state.open_external_editor(&path);
+                #[cfg(target_os = "macos")]
+                eprintln!("[mac-open] scene opened successfully");
             }
             Err(error) => {
                 eprintln!("シーンを開けません: {error}");
@@ -2640,8 +2646,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             #[cfg(target_os = "macos")]
             UserEvent::MacOpenFiles(paths) => {
+                eprintln!(
+                    "[mac-open] event loop received {} path(s): {paths:?}",
+                    paths.len()
+                );
                 if let Some(path) = paths.into_iter().find(|path| is_rhai_scene_file(path)) {
                     self.open_received_scene(path);
+                } else {
+                    eprintln!("[mac-open] no .rhai path in the received list");
                 }
             }
             #[cfg(target_os = "linux")]

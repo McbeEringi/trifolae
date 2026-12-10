@@ -32,9 +32,13 @@ define_class!(
             event: &NSAppleEventDescriptor,
             _reply: &NSAppleEventDescriptor,
         ) {
+            eprintln!("[mac-open] received open-documents Apple Event");
             let paths = paths_from_open_event(event);
+            eprintln!("[mac-open] parsed {} path(s): {paths:?}", paths.len());
             if !paths.is_empty() {
-                let _ = self.ivars().proxy.send_event(UserEvent::MacOpenFiles(paths));
+                if let Err(error) = self.ivars().proxy.send_event(UserEvent::MacOpenFiles(paths)) {
+                    eprintln!("[mac-open] could not queue file-open event: {error}");
+                }
             }
         }
     }
@@ -76,6 +80,7 @@ fn paths_from_open_event(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
     let direct_object: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT_KEY] };
     let Some(direct_object) = direct_object else {
+        eprintln!("[mac-open] Apple Event has no direct object");
         return Vec::new();
     };
 
@@ -83,7 +88,9 @@ fn paths_from_open_event(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
         return vec![path];
     }
 
-    (0..direct_object.numberOfItems())
+    let item_count = direct_object.numberOfItems();
+    eprintln!("[mac-open] direct object contains {item_count} item(s)");
+    (0..item_count)
         .filter_map(|index| direct_object.descriptorAtIndex(index))
         .filter_map(|descriptor| path_from_descriptor(&descriptor))
         .collect()
