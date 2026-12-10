@@ -54,6 +54,7 @@ const CAMERA_SETTLE_ANGLE: f32 = 0.005;
 const CAMERA_SETTLE_POSITION_MM: f32 = 0.05;
 const CAMERA_SETTLE_LOG_SCALE: f32 = 0.005;
 const ORBIT_INERTIA_STOP_SPEED: f32 = 0.005;
+const ZOOM_INERTIA_STOP_SPEED: f32 = 0.005;
 const ORBIT_INERTIA_SAMPLE_WINDOW: Duration = Duration::from_millis(100);
 const MIN_ORBIT_INERTIA_INPUT_PIXELS: f32 = 4.0;
 const KEYBOARD_ORBIT_SPEED: f32 = 0.8;
@@ -129,6 +130,9 @@ struct State {
     last_orbit_input: Option<Instant>,
     orbit_samples: VecDeque<(Instant, [f32; 2], f32)>,
     orbit_input_distance: f32,
+    zoom_velocity: f32,
+    last_zoom_input: Option<Instant>,
+    zoom_samples: VecDeque<(Instant, f32, f32)>,
     touch_points: BTreeMap<u64, [f64; 2]>,
     touch_gesture: TouchGesture,
     touch_pinch_distance: f64,
@@ -162,6 +166,12 @@ struct State {
     window: Arc<Window>,
     #[cfg(target_os = "windows")]
     windows_borderless_restore: Option<WindowsWindowRestore>,
+    #[cfg(target_os = "windows")]
+    windows_ptp_momentum_seen: bool,
+    #[cfg(target_os = "macos")]
+    macos_trackpad_scroll_active: bool,
+    #[cfg(target_os = "macos")]
+    macos_trackpad_native_momentum: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -489,6 +499,9 @@ impl State {
             last_orbit_input: None,
             orbit_samples: VecDeque::new(),
             orbit_input_distance: 0.0,
+            zoom_velocity: 0.0,
+            last_zoom_input: None,
+            zoom_samples: VecDeque::new(),
             touch_points: BTreeMap::new(),
             touch_gesture: TouchGesture::Idle,
             touch_pinch_distance: 0.0,
@@ -522,6 +535,12 @@ impl State {
             window,
             #[cfg(target_os = "windows")]
             windows_borderless_restore: None,
+            #[cfg(target_os = "windows")]
+            windows_ptp_momentum_seen: false,
+            #[cfg(target_os = "macos")]
+            macos_trackpad_scroll_active: false,
+            #[cfg(target_os = "macos")]
+            macos_trackpad_native_momentum: false,
         }
     }
 
@@ -772,9 +791,12 @@ impl State {
 
     fn cancel_camera_inertia(&mut self) {
         self.orbit_velocity = [0.0; 2];
+        self.zoom_velocity = 0.0;
         self.orbit_samples.clear();
         self.orbit_input_distance = 0.0;
         self.last_orbit_input = None;
+        self.zoom_samples.clear();
+        self.last_zoom_input = None;
     }
 
     fn sync_camera_target_to_actual(&mut self) {
@@ -792,6 +814,7 @@ impl State {
     fn prepare_pointer_camera_delta(&mut self) {
         self.sync_camera_target_to_actual();
         self.orbit_velocity = [0.0; 2];
+        self.zoom_velocity = 0.0;
         if !self.held_camera_keys.is_empty() {
             self.keyboard_camera_suppressed = true;
         }
@@ -827,6 +850,7 @@ impl State {
             || (!self.keyboard_camera_suppressed && !self.held_camera_keys.is_empty())
             || self.orbit_velocity[0].abs() >= ORBIT_INERTIA_STOP_SPEED
             || self.orbit_velocity[1].abs() >= ORBIT_INERTIA_STOP_SPEED
+            || self.zoom_velocity.abs() >= ZOOM_INERTIA_STOP_SPEED
     }
 
     fn record_orbit_sample(&mut self, at: Instant, delta: [f32; 2], elapsed: f32) {
@@ -835,8 +859,11 @@ impl State {
         }) {
             self.orbit_samples.pop_front();
         }
-        self.orbit_samples
-            .push_back((at, delta, elapsed.clamp(0.001, 0.25)));
+        self.orbit_samples.push_back((
+            at,
+            delta,
+            elapsed.clamp(0.001, ORBIT_INERTIA_SAMPLE_WINDOW.as_secs_f32()),
+        ));
         self.orbit_input_distance += delta[0].hypot(delta[1]) / 0.008;
         self.last_orbit_input = Some(at);
     }
@@ -856,18 +883,20 @@ impl State {
         }) {
             self.orbit_samples.pop_front();
         }
-        let Some((first_at, _, _)) = self.orbit_samples.front().copied() else {
+        let Some((first_at, _, first_elapsed)) = self.orbit_samples.front().copied() else {
+            self.orbit_input_distance = 0.0;
+            self.last_orbit_input = None;
             return;
         };
-        let (total, last_elapsed) = self.orbit_samples.iter().fold(
-            ([0.0_f32; 2], 0.016_f32),
-            |(mut total, _), (_, delta, elapsed)| {
+        let total = self
+            .orbit_samples
+            .iter()
+            .fold([0.0_f32; 2], |mut total, (_, delta, _)| {
                 total[0] += delta[0];
                 total[1] += delta[1];
-                (total, *elapsed)
-            },
-        );
-        let duration = (at.duration_since(first_at).as_secs_f32() + last_elapsed)
+                total
+            });
+        let duration = (at.duration_since(first_at).as_secs_f32() + first_elapsed)
             .clamp(0.016, ORBIT_INERTIA_SAMPLE_WINDOW.as_secs_f32());
         self.orbit_velocity = [
             (total[0] / duration).clamp(-8.0, 8.0),
@@ -876,6 +905,46 @@ impl State {
         self.orbit_samples.clear();
         self.orbit_input_distance = 0.0;
         self.last_orbit_input = None;
+    }
+
+    fn record_zoom_sample(&mut self, at: Instant, log_delta: f32, elapsed: f32) {
+        while self.zoom_samples.front().is_some_and(|(sample_at, _, _)| {
+            at.duration_since(*sample_at) > ORBIT_INERTIA_SAMPLE_WINDOW
+        }) {
+            self.zoom_samples.pop_front();
+        }
+        self.zoom_samples.push_back((
+            at,
+            log_delta,
+            elapsed.clamp(0.001, ORBIT_INERTIA_SAMPLE_WINDOW.as_secs_f32()),
+        ));
+        self.last_zoom_input = Some(at);
+    }
+
+    fn start_zoom_inertia(&mut self, at: Instant) {
+        self.zoom_velocity = 0.0;
+        while self.zoom_samples.front().is_some_and(|(sample_at, _, _)| {
+            at.duration_since(*sample_at) > ORBIT_INERTIA_SAMPLE_WINDOW
+        }) {
+            self.zoom_samples.pop_front();
+        }
+        let Some((first_at, _, first_elapsed)) = self.zoom_samples.front().copied() else {
+            self.last_zoom_input = None;
+            return;
+        };
+        let total = self
+            .zoom_samples
+            .iter()
+            .map(|(_, delta, _)| delta)
+            .sum::<f32>();
+        let duration = (at.duration_since(first_at).as_secs_f32() + first_elapsed)
+            .clamp(0.016, ORBIT_INERTIA_SAMPLE_WINDOW.as_secs_f32());
+        let velocity = (total / duration).clamp(-4.0, 4.0);
+        if velocity.abs() >= ZOOM_INERTIA_STOP_SPEED {
+            self.zoom_velocity = velocity;
+        }
+        self.zoom_samples.clear();
+        self.last_zoom_input = None;
     }
 
     fn apply_held_camera_keys(&mut self, dt: f32) {
@@ -1001,6 +1070,7 @@ impl State {
                     self.last_cursor_at = Some(now);
                     self.cancel_camera_inertia();
                 } else if self.touch_points.len() == 1 {
+                    self.interrupt_keyboard_camera_motion();
                     self.dragging = false;
                     self.panning = false;
                     self.touch_gesture = TouchGesture::Pinch;
@@ -1046,7 +1116,15 @@ impl State {
                             if self.touch_pinch_distance > 0.0 && distance > 0.0 {
                                 let log_delta = -(distance / self.touch_pinch_distance).ln() as f32;
                                 if log_delta.is_finite() && log_delta.abs() >= 0.002 {
-                                    self.zoom_by_log((log_delta * 0.25).clamp(-0.25, 0.25));
+                                    let elapsed = self
+                                        .last_zoom_input
+                                        .map(|last| now.duration_since(last).as_secs_f32())
+                                        .unwrap_or(0.016);
+                                    self.zoom_by_log_gesture(
+                                        (log_delta * 0.25).clamp(-0.25, 0.25),
+                                        now,
+                                        elapsed,
+                                    );
                                 }
                             }
                             self.touch_pinch_distance = distance;
@@ -1057,6 +1135,9 @@ impl State {
             }
             TouchPhase::Ended => {
                 self.touch_points.remove(&touch.id);
+                if self.touch_gesture == TouchGesture::Pinch {
+                    self.start_zoom_inertia(now);
+                }
                 if self.touch_points.is_empty() {
                     if self.touch_gesture == TouchGesture::Orbit {
                         self.start_orbit_inertia(now);
@@ -1142,12 +1223,27 @@ impl State {
 
     fn zoom_by_log(&mut self, log_delta: f32) {
         self.interrupt_keyboard_camera_motion();
+        self.apply_zoom_delta(log_delta, None);
+    }
+
+    fn zoom_by_log_gesture(&mut self, log_delta: f32, at: Instant, elapsed: f32) {
+        self.prepare_pointer_camera_delta();
+        self.apply_zoom_delta(log_delta, Some((at, elapsed)));
+    }
+
+    fn apply_zoom_delta(&mut self, log_delta: f32, sample: Option<(Instant, f32)>) {
         if self.camera.orthographic {
             self.camera.ortho_half_height = (self.camera.ortho_half_height * log_delta.exp())
                 .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
         } else {
             self.camera.distance = (self.camera.distance * log_delta.exp())
                 .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+        }
+        if let Some((at, elapsed)) = sample {
+            self.record_zoom_sample(at, log_delta, elapsed);
+        } else {
+            self.zoom_samples.clear();
+            self.last_zoom_input = None;
         }
         self.sync_camera_target_to_actual();
         self.update_camera();
@@ -1201,7 +1297,13 @@ impl State {
     }
 
     #[cfg(target_os = "windows")]
-    fn orbit_by_windows_trackpad_points(&mut self, dx: f32, dy: f32, at: Instant) {
+    fn orbit_by_windows_trackpad_points(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        at: Instant,
+        sample_inertia: bool,
+    ) {
         const TRACKPAD_RADIANS_PER_POINT: f32 = 0.002;
         if self
             .last_orbit_input
@@ -1218,14 +1320,20 @@ impl State {
         self.camera.yaw -= dx * TRACKPAD_RADIANS_PER_POINT;
         self.camera.pitch = (self.camera.pitch + dy * TRACKPAD_RADIANS_PER_POINT)
             .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
-        self.record_orbit_sample(
-            at,
-            [
-                -dx * TRACKPAD_RADIANS_PER_POINT,
-                dy * TRACKPAD_RADIANS_PER_POINT,
-            ],
-            elapsed,
-        );
+        if sample_inertia {
+            self.record_orbit_sample(
+                at,
+                [
+                    -dx * TRACKPAD_RADIANS_PER_POINT,
+                    dy * TRACKPAD_RADIANS_PER_POINT,
+                ],
+                elapsed,
+            );
+        } else {
+            self.orbit_samples.clear();
+            self.orbit_input_distance = 0.0;
+            self.last_orbit_input = None;
+        }
         self.update_camera();
     }
 
@@ -1535,19 +1643,41 @@ impl State {
         if dt <= 0.0 {
             return;
         }
-        let moving = self.orbit_velocity[0].abs() >= ORBIT_INERTIA_STOP_SPEED
+        let rotating = self.orbit_velocity[0].abs() >= ORBIT_INERTIA_STOP_SPEED
             || self.orbit_velocity[1].abs() >= ORBIT_INERTIA_STOP_SPEED;
+        let zooming = self.zoom_velocity.abs() >= ZOOM_INERTIA_STOP_SPEED;
         let following = self.camera_following();
-        if !moving && !following && !morphing {
+        if !rotating && !zooming && !following && !morphing {
             self.orbit_velocity = [0.0; 2];
+            self.zoom_velocity = 0.0;
             return;
         }
-        if moving {
+        if rotating {
             self.camera.yaw += self.orbit_velocity[0] * dt;
             self.camera.pitch = (self.camera.pitch + self.orbit_velocity[1] * dt)
                 .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
         }
-        if following {
+        if zooming {
+            let current_scale = if self.camera.orthographic {
+                self.camera.ortho_half_height
+            } else {
+                self.camera.distance
+            };
+            let next_scale = (current_scale * (self.zoom_velocity * dt).exp())
+                .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+            if (next_scale - current_scale).abs() <= f32::EPSILON {
+                self.zoom_velocity = 0.0;
+            } else if self.camera.orthographic {
+                self.camera.ortho_half_height = next_scale;
+            } else {
+                self.camera.distance = next_scale;
+            }
+        }
+        if rotating || zooming {
+            // Inertia moves the actual camera; keep the follow target in lockstep
+            // so it cannot pull the camera back on the next frame.
+            self.sync_camera_target_to_actual();
+        } else if following {
             let alpha = 1.0 - (-dt / CAMERA_FOLLOW_TIME_CONSTANT).exp();
             self.camera.yaw += shortest_angle(self.camera.yaw, self.camera_target.yaw) * alpha;
             self.camera.pitch += (self.camera_target.pitch - self.camera.pitch) * alpha;
@@ -1583,7 +1713,17 @@ impl State {
         let damping = (-5.0 * dt).exp();
         self.orbit_velocity[0] *= damping;
         self.orbit_velocity[1] *= damping;
-        if moving || following || morphing {
+        self.zoom_velocity *= damping;
+        if self.orbit_velocity[0].abs() < ORBIT_INERTIA_STOP_SPEED {
+            self.orbit_velocity[0] = 0.0;
+        }
+        if self.orbit_velocity[1].abs() < ORBIT_INERTIA_STOP_SPEED {
+            self.orbit_velocity[1] = 0.0;
+        }
+        if self.zoom_velocity.abs() < ZOOM_INERTIA_STOP_SPEED {
+            self.zoom_velocity = 0.0;
+        }
+        if rotating || zooming || following || morphing {
             self.update_camera();
         }
     }
@@ -1760,7 +1900,7 @@ enum UserEvent {
         result: Result<(usize, usize), String>,
     },
     #[cfg(target_os = "linux")]
-    WaylandPinch(f32),
+    WaylandPinch(f32, TouchPhase),
     #[cfg(target_os = "linux")]
     ThemeChanged(desktop_theme::Scheme),
 }
@@ -1800,8 +1940,8 @@ impl ApplicationHandler<UserEvent> for App {
             if let Ok(handle) = window.display_handle() {
                 if let RawDisplayHandle::Wayland(display) = handle.as_raw() {
                     let proxy = self.event_loop_proxy.clone();
-                    match wayland_gestures::listen(display.display, move |change| {
-                        let _ = proxy.send_event(UserEvent::WaylandPinch(change));
+                    match wayland_gestures::listen(display.display, move |change, phase| {
+                        let _ = proxy.send_event(UserEvent::WaylandPinch(change, phase));
                     }) {
                         Ok(()) => {
                             self.gesture_listener_started = true;
@@ -1853,6 +1993,15 @@ impl ApplicationHandler<UserEvent> for App {
             state.held_camera_keys.clear();
             state.keyboard_camera_suppressed = false;
             state.cancel_camera_inertia();
+            #[cfg(target_os = "macos")]
+            {
+                state.macos_trackpad_scroll_active = false;
+                state.macos_trackpad_native_momentum = false;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                state.windows_ptp_momentum_seen = false;
+            }
             state.redraw_requested = true;
             state.fps_refresh_only = false;
         }
@@ -1988,7 +2137,12 @@ impl ApplicationHandler<UserEvent> for App {
                     && !state.modifiers.super_key()
                     && let Some(camera_key) = camera_key_for_event(event, shift)
                 {
-                    state.held_camera_keys.insert(camera_key);
+                    if state.held_camera_keys.insert(camera_key) {
+                        if state.held_camera_keys.len() == 1 {
+                            state.sync_camera_target_to_actual();
+                        }
+                        state.cancel_camera_inertia();
+                    }
                     state.redraw_requested = true;
                     state.fps_refresh_only = false;
                     state.window.request_redraw();
@@ -2038,6 +2192,7 @@ impl ApplicationHandler<UserEvent> for App {
                     match &event.logical_key {
                         _ => match key.to_ascii_lowercase().as_str() {
                             "o" if !shift => {
+                                state.interrupt_keyboard_camera_motion();
                                 state.toggle_projection();
                                 true
                             }
@@ -2163,6 +2318,15 @@ impl ApplicationHandler<UserEvent> for App {
                     // Pixel deltas are emitted for touchpad pan on Wayland and macOS.
                     MouseScrollDelta::PixelDelta(position) => {
                         if phase == TouchPhase::Started {
+                            #[cfg(target_os = "macos")]
+                            {
+                                if state.macos_trackpad_scroll_active {
+                                    state.macos_trackpad_native_momentum = true;
+                                } else {
+                                    state.macos_trackpad_native_momentum = false;
+                                }
+                                state.macos_trackpad_scroll_active = true;
+                            }
                             state.interrupt_keyboard_camera_motion();
                         }
                         (|| {
@@ -2192,9 +2356,25 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                         })();
                         if phase == TouchPhase::Ended {
+                            #[cfg(not(target_os = "macos"))]
                             state.start_orbit_inertia(Instant::now());
+                            #[cfg(target_os = "macos")]
+                            {
+                                if state.macos_trackpad_native_momentum {
+                                    state.cancel_camera_inertia();
+                                } else {
+                                    state.start_orbit_inertia(Instant::now());
+                                }
+                                state.macos_trackpad_scroll_active = false;
+                                state.macos_trackpad_native_momentum = false;
+                            }
                         } else if phase == TouchPhase::Cancelled {
                             state.cancel_camera_inertia();
+                            #[cfg(target_os = "macos")]
+                            {
+                                state.macos_trackpad_scroll_active = false;
+                                state.macos_trackpad_native_momentum = false;
+                            }
                         }
                     }
                     MouseScrollDelta::LineDelta(_, vertical) if vertical.abs() >= 0.001 => {
@@ -2203,8 +2383,21 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::LineDelta(_, _) => {}
                 }
             }
-            WindowEvent::PinchGesture { delta, .. } if delta.is_finite() && delta.abs() > 0.002 => {
-                state.zoom_by_log(-(delta as f32) * 0.25);
+            WindowEvent::PinchGesture { delta, phase, .. } if delta.is_finite() => {
+                let now = Instant::now();
+                match phase {
+                    TouchPhase::Started => state.interrupt_keyboard_camera_motion(),
+                    TouchPhase::Moved if delta.abs() > 0.002 => {
+                        let elapsed = state
+                            .last_zoom_input
+                            .map(|last| now.duration_since(last).as_secs_f32())
+                            .unwrap_or(0.016);
+                        state.zoom_by_log_gesture(-(delta as f32) * 0.25, now, elapsed);
+                    }
+                    TouchPhase::Ended => state.start_zoom_inertia(now),
+                    TouchPhase::Cancelled => state.cancel_camera_inertia(),
+                    _ => {}
+                }
             }
             WindowEvent::PanGesture { delta, phase, .. } => {
                 if phase == TouchPhase::Started {
@@ -2226,6 +2419,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RotationGesture { delta, phase, .. } => {
                 let now = Instant::now();
+                if phase == TouchPhase::Started {
+                    state.interrupt_keyboard_camera_motion();
+                }
                 let elapsed = state
                     .last_orbit_input
                     .map(|t| now.duration_since(t).as_secs_f32().clamp(0.001, 0.1))
@@ -2279,16 +2475,28 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             #[cfg(target_os = "linux")]
-            UserEvent::WaylandPinch(change) if change.is_finite() => {
+            UserEvent::WaylandPinch(change, phase) => {
                 if let Some(state) = &mut self.state {
-                    state.zoom_by_log(-(change * 0.25).clamp(-0.25, 0.25));
+                    let now = Instant::now();
+                    match phase {
+                        TouchPhase::Started => state.interrupt_keyboard_camera_motion(),
+                        TouchPhase::Moved if change.is_finite() && change.abs() >= 0.002 => {
+                            let elapsed = state
+                                .last_zoom_input
+                                .map(|last| now.duration_since(last).as_secs_f32())
+                                .unwrap_or(0.016);
+                            let log_delta = -((1.0 + change).ln() * 0.25).clamp(-0.25, 0.25);
+                            state.zoom_by_log_gesture(log_delta, now, elapsed);
+                        }
+                        TouchPhase::Ended => state.start_zoom_inertia(now),
+                        TouchPhase::Cancelled => state.cancel_camera_inertia(),
+                        _ => {}
+                    }
                     state.redraw_requested = true;
                     state.fps_refresh_only = false;
                     state.window.request_redraw();
                 }
             }
-            #[cfg(target_os = "linux")]
-            UserEvent::WaylandPinch(_) => {}
             #[cfg(target_os = "linux")]
             UserEvent::ThemeChanged(scheme) => {
                 if let Some(state) = &mut self.state {
@@ -2316,18 +2524,38 @@ impl ApplicationHandler<UserEvent> for App {
             if state.egui_ctx.is_pointer_over_egui() {
                 continue;
             }
+            if gesture.began {
+                state.windows_ptp_momentum_seen = false;
+                state.interrupt_keyboard_camera_motion();
+            }
+            if gesture.native_inertia {
+                state.windows_ptp_momentum_seen = true;
+            }
             if gesture.pan_points[0].abs() + gesture.pan_points[1].abs() > 0.0 {
                 state.orbit_by_windows_trackpad_points(
                     gesture.pan_points[0],
                     gesture.pan_points[1],
                     gesture.received_at,
+                    !gesture.native_inertia,
                 );
             }
             if gesture.pinch_log != 0.0 {
-                state.zoom_by_log(gesture.pinch_log);
+                if gesture.native_inertia {
+                    state.zoom_by_log(gesture.pinch_log);
+                } else {
+                    let elapsed = state
+                        .last_zoom_input
+                        .map(|last| gesture.received_at.duration_since(last).as_secs_f32())
+                        .unwrap_or(0.016);
+                    state.zoom_by_log_gesture(gesture.pinch_log, gesture.received_at, elapsed);
+                }
             }
             if gesture.ended {
-                state.start_orbit_inertia(gesture.received_at);
+                if !state.windows_ptp_momentum_seen {
+                    state.start_orbit_inertia(gesture.received_at);
+                    state.start_zoom_inertia(gesture.received_at);
+                }
+                state.windows_ptp_momentum_seen = false;
             }
         }
         let now = Instant::now();

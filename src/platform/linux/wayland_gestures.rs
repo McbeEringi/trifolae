@@ -8,6 +8,7 @@ use wayland_client::{
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
     zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gestures_v1 as gestures,
 };
+use winit::event::TouchPhase;
 
 struct PinchTracker {
     last_scale: f64,
@@ -42,7 +43,7 @@ struct Listener<F> {
     _pointer_and_pinch: Option<(wl_pointer::WlPointer, pinch::ZwpPointerGesturePinchV1)>,
 }
 
-impl<F: Fn(f32) + 'static> Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Listener<F> {
     fn bind_pinch(&mut self, queue: &QueueHandle<Self>) {
         if self._pointer_and_pinch.is_some() {
             return;
@@ -55,7 +56,7 @@ impl<F: Fn(f32) + 'static> Listener<F> {
     }
 }
 
-impl<F: Fn(f32) + 'static> Dispatch<wl_registry::WlRegistry, ()> for Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Dispatch<wl_registry::WlRegistry, ()> for Listener<F> {
     fn event(
         state: &mut Self,
         registry: &wl_registry::WlRegistry,
@@ -80,7 +81,7 @@ impl<F: Fn(f32) + 'static> Dispatch<wl_registry::WlRegistry, ()> for Listener<F>
     }
 }
 
-impl<F: Fn(f32) + 'static> Dispatch<wl_seat::WlSeat, ()> for Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Dispatch<wl_seat::WlSeat, ()> for Listener<F> {
     fn event(
         _: &mut Self,
         _: &wl_seat::WlSeat,
@@ -92,7 +93,7 @@ impl<F: Fn(f32) + 'static> Dispatch<wl_seat::WlSeat, ()> for Listener<F> {
     }
 }
 
-impl<F: Fn(f32) + 'static> Dispatch<wl_pointer::WlPointer, ()> for Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Dispatch<wl_pointer::WlPointer, ()> for Listener<F> {
     fn event(
         _: &mut Self,
         _: &wl_pointer::WlPointer,
@@ -104,7 +105,9 @@ impl<F: Fn(f32) + 'static> Dispatch<wl_pointer::WlPointer, ()> for Listener<F> {
     }
 }
 
-impl<F: Fn(f32) + 'static> Dispatch<gestures::ZwpPointerGesturesV1, ()> for Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Dispatch<gestures::ZwpPointerGesturesV1, ()>
+    for Listener<F>
+{
     fn event(
         _: &mut Self,
         _: &gestures::ZwpPointerGesturesV1,
@@ -118,7 +121,9 @@ impl<F: Fn(f32) + 'static> Dispatch<gestures::ZwpPointerGesturesV1, ()> for List
     event_created_child!(Listener<F>, gestures::ZwpPointerGesturesV1, []);
 }
 
-impl<F: Fn(f32) + 'static> Dispatch<pinch::ZwpPointerGesturePinchV1, ()> for Listener<F> {
+impl<F: Fn(f32, TouchPhase) + 'static> Dispatch<pinch::ZwpPointerGesturePinchV1, ()>
+    for Listener<F>
+{
     fn event(
         state: &mut Self,
         _: &pinch::ZwpPointerGesturePinchV1,
@@ -128,12 +133,25 @@ impl<F: Fn(f32) + 'static> Dispatch<pinch::ZwpPointerGesturePinchV1, ()> for Lis
         _: &QueueHandle<Self>,
     ) {
         match event {
-            pinch::Event::Begin { .. } => state.tracker.begin(),
+            pinch::Event::Begin { .. } => {
+                state.tracker.begin();
+                (state.on_pinch)(0.0, TouchPhase::Started);
+            }
             pinch::Event::Update { scale, .. } => {
                 let change = state.tracker.update(scale);
                 if change != 0.0 {
-                    (state.on_pinch)(change);
+                    (state.on_pinch)(change, TouchPhase::Moved);
                 }
+            }
+            pinch::Event::End { cancelled, .. } => {
+                (state.on_pinch)(
+                    0.0,
+                    if cancelled != 0 {
+                        TouchPhase::Cancelled
+                    } else {
+                        TouchPhase::Ended
+                    },
+                );
             }
             _ => {}
         }
@@ -144,7 +162,7 @@ impl<F: Fn(f32) + 'static> Dispatch<pinch::ZwpPointerGesturePinchV1, ()> for Lis
 /// The listener exits when the Wayland connection closes.
 pub fn listen<F>(display: NonNull<c_void>, on_pinch: F) -> Result<(), String>
 where
-    F: Fn(f32) + Send + 'static,
+    F: Fn(f32, TouchPhase) + Send + 'static,
 {
     // SAFETY: the caller obtains this display from its live winit window and
     // keeps the application/window alive for the listener's lifetime.
