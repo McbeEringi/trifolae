@@ -61,7 +61,7 @@ impl OpenFilesDelegate {
         let marker = MainThreadMarker::new().expect("macOS application runs on the main thread");
         let delegate = ApplicationDelegate::alloc(marker).set_ivars(Ivars { proxy });
         // SAFETY: `NSObject`'s `init` selector initializes this declared class.
-        let delegate = unsafe { msg_send![super(delegate), init] };
+        let delegate: Retained<ApplicationDelegate> = unsafe { msg_send![super(delegate), init] };
         let application = NSApplication::sharedApplication(marker);
         application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         Self(delegate)
