@@ -21,33 +21,27 @@ public fn z_axis_overlay(ray_origin: vec3<f32>, ray_dir: vec3<f32>, camera_posit
     return vec4<f32>(0.18, 0.4, 0.95, coverage * fog * distance_fade);
 }
 
-fn label_character(character: i32, value: i32, digit_count: i32, decimal_digits: i32) -> i32 {
+fn label_character(character: i32, value: i32, digit_count: i32, decimal_digits: i32, value_scale: i32) -> i32 {
     if value < 0 && character == 0 { return 10; }
     let index = character - i32(value < 0);
-    if decimal_digits > 0 {
-        let magnitude = abs(value);
-        let integer = magnitude / 100;
-        if index < digit_count {
-            var divisor = 1;
-            for (var i = 0; i < 9; i = i + 1) {
-                if i < digit_count - index - 1 { divisor *= 10; }
-            }
-            return (integer / divisor) % 10;
+    let magnitude = abs(value);
+    let integer = magnitude / value_scale;
+    if index < digit_count {
+        var divisor = 1;
+        for (var i = 0; i < 9; i = i + 1) {
+            if i < digit_count - index - 1 { divisor *= 10; }
         }
-        if index == digit_count { return 11; }
-        if decimal_digits == 1 { return (magnitude / 10) % 10; }
-        if index == digit_count + 1 { return (magnitude / 10) % 10; }
-        return magnitude % 10;
+        return (integer / divisor) % 10;
     }
-    var divisor = 1;
-    for (var i = 0; i < 4; i = i + 1) {
-        if i < digit_count - index - 1 { divisor *= 10; }
-    }
-    return (abs(value) / divisor) % 10;
+    if decimal_digits == 0 { return 0; }
+    if index == digit_count { return 11; }
+    if decimal_digits == 1 { return (magnitude / 10) % 10; }
+    if index == digit_count + 1 { return (magnitude / 10) % 10; }
+    return magnitude % 10;
 }
 
-fn plane_number_ink(along: f32, across: f32, value: i32, glyph_height: f32, decimal_digits: i32) -> f32 {
-    let magnitude = abs(value) / select(1, 100, decimal_digits > 0);
+fn plane_number_ink(along: f32, across: f32, value: i32, glyph_height: f32, decimal_digits: i32, value_scale: i32) -> f32 {
+    let magnitude = abs(value) / value_scale;
     var digits = 1;
     var divisor = 10;
     for (var i = 1; i < 10; i = i + 1) {
@@ -64,7 +58,7 @@ fn plane_number_ink(along: f32, across: f32, value: i32, glyph_height: f32, deci
     if character < 0 || character >= character_count || local_y < 0.0 || local_y >= 1.0 {
         return 0.0;
     }
-    let code = label_character(character, value, digits, decimal_digits);
+    let code = label_character(character, value, digits, decimal_digits, value_scale);
     let glyph_uv = vec2<f32>(
         (f32(code) * 32.0 + 4.0 + fract(local_x) * 24.0) / 576.0,
         (4.0 + local_y * 30.0) / 40.0,
@@ -75,9 +69,9 @@ fn plane_number_ink(along: f32, across: f32, value: i32, glyph_height: f32, deci
 fn label_at_spacing(ground: vec3<f32>, label_spacing: f32, glyph_height: f32) -> f32 {
     let x_coordinate = round(ground.x / label_spacing) * label_spacing;
     let y_coordinate = round(ground.y / label_spacing) * label_spacing;
-    let fractional_scale = select(1.0, 100.0, label_spacing < 1.0);
-    let x_value = i32(round(x_coordinate * fractional_scale));
-    let y_value = i32(round(y_coordinate * fractional_scale));
+    let value_scale = select(1, 100, label_spacing < 1.0);
+    let x_value = i32(round(x_coordinate * f32(value_scale)));
+    let y_value = i32(round(y_coordinate * f32(value_scale)));
     var x_decimal_digits = 0;
     var y_decimal_digits = 0;
     if label_spacing < 1.0 {
@@ -88,10 +82,10 @@ fn label_at_spacing(ground: vec3<f32>, label_spacing: f32, glyph_height: f32) ->
     }
     var ink = 0.0;
     if abs(x_coordinate) >= label_spacing * 0.5 {
-        ink = max(ink, plane_number_ink(ground.y, -(ground.x - x_coordinate), x_value, glyph_height, x_decimal_digits));
+        ink = max(ink, plane_number_ink(ground.y, -(ground.x - x_coordinate), x_value, glyph_height, x_decimal_digits, value_scale));
     }
     if abs(y_coordinate) >= label_spacing * 0.5 {
-        ink = max(ink, plane_number_ink(-ground.x, -(ground.y - y_coordinate), y_value, glyph_height, y_decimal_digits));
+        ink = max(ink, plane_number_ink(-ground.x, -(ground.y - y_coordinate), y_value, glyph_height, y_decimal_digits, value_scale));
     }
     return ink;
 }
