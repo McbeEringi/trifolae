@@ -137,14 +137,15 @@ cargo run --release -- examples/part.rhai
 
 GUIではパネルで形式を選び、`Ctrl+E`で出力します。初回は保存先を選び、以後は同じ場所へ出力します。`Ctrl+Shift+E`では保存先を指定し直せます。既定形式はbinary STLです。
 
-CLIでは出力先をカレントディレクトリの`scene.stl`または`scene.obj`にします。シーンファイルは`--scene`で指定できます。
+CLIでは出力先をカレントディレクトリの`scene.stl`、`scene.obj`または`scene.wgsl`にします。シーンファイルは`--scene`で指定できます。
 
 ```sh
 cargo run --release -- --export stl 0.3 --scene examples/part.rhai
 cargo run --release -- --export obj 0.3 --scene examples/part.rhai
+cargo run --release -- --export wgsl --scene examples/part.rhai
 ```
 
-形式を省略した`--export 0.3`はbinary STLとして出力します。セルサイズを省略した場合は0.3mmです。メッシュは有限サイズのセルによる近似です。3Dプリント前にスライサーで閉曲面性や薄肉部を確認してください。
+形式を省略した`--export 0.3`はbinary STLとして出力します。セルサイズを省略した場合は0.3mmです。`--export wgsl`はシーン関数を描画シェーダーへ合成した、実行時と同じWGSLを出力します。メッシュは有限サイズのセルによる近似です。3Dプリント前にスライサーで閉曲面性や薄肉部を確認してください。
 
 ### キャプチャとシェーダー検証
 

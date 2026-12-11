@@ -1,9 +1,21 @@
 use wesl::{CompileOptions, Compiler, resolver::VirtualResolver};
 
 pub fn compose(from: &str, to: &str) -> Result<String, String> {
-    let from = rename_scene_functions(from, "from");
-    let to = rename_scene_functions(to, "to");
-    let scene_module = format!("{from}\n{to}");
+    let scene_module = if from == to {
+        // The first frame and the settled morph pipeline use the same scene for
+        // both endpoints. Keep one expanded SDF body and alias the old endpoint
+        // to it instead of embedding the entire scene twice in the shader.
+        let to = rename_scene_functions(to, "to");
+        format!(
+            "{to}\n\
+             public fn scene_sdf_from(p: vec3<f32>) -> f32 {{ return scene_sdf_to(p); }}\n\
+             public fn scene_material_from(p: vec3<f32>) -> vec4<f32> {{ return scene_material_to(p); }}"
+        )
+    } else {
+        let from = rename_scene_functions(from, "from");
+        let to = rename_scene_functions(to, "to");
+        format!("{from}\n{to}")
+    };
 
     let mut resolver = VirtualResolver::new();
     resolver.add_module(

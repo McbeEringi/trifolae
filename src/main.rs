@@ -2941,12 +2941,32 @@ fn main() {
     }
     if args.first().is_some_and(|arg| arg == "--export") {
         let format_arg = args.get(1).map(String::as_str);
+        if format_arg == Some("wgsl") {
+            let scene = load_scene(&cli_scene_path);
+            let functions = scene.wgsl();
+            let wgsl = match shader::compose(&functions, &functions) {
+                Ok(wgsl) => wgsl,
+                Err(error) => {
+                    eprintln!("WGSL generation failed: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let path = PathBuf::from("scene.wgsl");
+            match io::save_binary(&path, wgsl.as_bytes()) {
+                Ok(()) => println!("{} (WGSL, {} bytes)", path.display(), wgsl.len()),
+                Err(error) => {
+                    eprintln!("WGSL export failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         let (format, cell_arg) = match format_arg {
             Some("obj") => (mesh::ExportFormat::Obj, args.get(2).map(String::as_str)),
             Some("stl") => (mesh::ExportFormat::Stl, args.get(2).map(String::as_str)),
             Some(value) if value.parse::<f32>().is_ok() => (mesh::ExportFormat::Stl, Some(value)),
             Some(value) => {
-                eprintln!("unknown export format or cell size: {value} (choose stl or obj)");
+                eprintln!("unknown export format or cell size: {value} (choose stl, obj, or wgsl)");
                 std::process::exit(1);
             }
             None => (mesh::ExportFormat::Stl, None),
