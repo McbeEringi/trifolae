@@ -1,5 +1,3 @@
-use crate::sdf_map;
-
 #[derive(Debug, Clone)]
 pub(crate) enum Shape {
     Sphere {
@@ -259,60 +257,6 @@ impl Shape2 {
         }
     }
 
-    fn distance(&self, p: [f32; 2]) -> f32 {
-        match self {
-            Self::Circle { radius } => sdf_map::circle2(p, *radius),
-            Self::Pie { radius, angle } => sdf_map::pie2(p, *radius, *angle),
-            Self::Rect { half_size, radii } => sdf_map::rect2(p, *half_size, *radii),
-            Self::Polygon { points } => sdf_map::polygon2(p, points),
-            Self::Line { a, b, radii } => sdf_map::line2(p, *a, *b, *radii),
-            Self::Arc { radius, angle } => sdf_map::arc2(p, *radius, *angle),
-            Self::Offset { amount, shape } => shape.distance(p) - amount,
-            Self::Shell { thickness, shape } => shape.distance(p).abs() - thickness * 0.5,
-            Self::Translate { offset, shape } => {
-                shape.distance([p[0] - offset[0], p[1] - offset[1]])
-            }
-            Self::Scale { factor, shape } => {
-                shape.distance([p[0] / factor[0], p[1] / factor[1]])
-                    * factor[0].abs().min(factor[1].abs())
-            }
-            Self::Rotate { radians, shape } => {
-                let (s, c) = radians.sin_cos();
-                shape.distance([c * p[0] + s * p[1], -s * p[0] + c * p[1]])
-            }
-            Self::Matrix {
-                inverse,
-                distance_scale,
-                shape,
-                ..
-            } => shape.distance(matrix_point2(*inverse, p)) * distance_scale,
-            Self::SmoothUnion { k, shapes } => fold_distance2(shapes, p, *k, smooth_min),
-            Self::SmoothIntersection { k, shapes } => fold_distance2(shapes, p, *k, smooth_max),
-            Self::SmoothDifference { k, shapes } => {
-                let mut iter = shapes.iter();
-                let mut result = iter.next().map_or(f32::INFINITY, |shape| shape.distance(p));
-                for shape in iter {
-                    result = smooth_max(result, -shape.distance(p), *k);
-                }
-                result
-            }
-            Self::Bend {
-                amount,
-                distance_scale,
-                shape,
-            } => shape.distance(bend_point2(p, *amount)) * distance_scale,
-            Self::Elongate { half_length, shape } => {
-                let q = [p[0].abs() - half_length[0], p[1].abs() - half_length[1]];
-                let q_signed = [p[0].signum() * q[0].max(0.0), p[1].signum() * q[1].max(0.0)];
-                shape.distance(q_signed) + q[0].max(q[1]).min(0.0)
-            }
-            Self::Morph { a, b, x } => {
-                let a = a.distance(p);
-                a + (b.distance(p) - a) * x
-            }
-        }
-    }
-
     fn wgsl_at(&self, p: &str) -> String {
         match self {
             Self::Circle { radius } => format!("sd_circle2(({p}), {})", f(*radius)),
@@ -516,17 +460,6 @@ impl Scene {
             self.shape.wgsl(),
             self.shape.material_wgsl()
         )
-    }
-    pub fn distance(&self, p: [f32; 3]) -> f32 {
-        self.shape.distance(p)
-    }
-    pub fn gradient(&self, p: [f32; 3]) -> [f32; 3] {
-        let e = 0.001;
-        normalize([
-            self.shape.distance(add(p, [e, 0.0, 0.0])) - self.shape.distance(sub(p, [e, 0.0, 0.0])),
-            self.shape.distance(add(p, [0.0, e, 0.0])) - self.shape.distance(sub(p, [0.0, e, 0.0])),
-            self.shape.distance(add(p, [0.0, 0.0, e])) - self.shape.distance(sub(p, [0.0, 0.0, e])),
-        ])
     }
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         self.shape.bounds()
@@ -920,127 +853,6 @@ impl Shape {
         }
     }
 
-    fn distance(&self, p: [f32; 3]) -> f32 {
-        match self {
-            Shape::Sphere { center, radius, .. } => sdf_map::sphere3(sub(p, *center), *radius),
-            Shape::Box {
-                center,
-                half_size,
-                rounding,
-                ..
-            } if *rounding == 0.0 => sdf_map::box3(sub(p, *center), *half_size),
-            Shape::Box {
-                center,
-                half_size,
-                rounding,
-                ..
-            } => sdf_map::rounded_box3(sub(p, *center), *half_size, *rounding),
-            Shape::Cylinder {
-                center,
-                radius,
-                height,
-                rounding,
-                ..
-            } if *rounding == 0.0 => sdf_map::cylinder_z(sub(p, *center), *radius, *height * 0.5),
-            Shape::Cylinder {
-                center,
-                radius,
-                height,
-                rounding,
-                ..
-            } => sdf_map::rounded_cylinder_z(sub(p, *center), *radius, *height * 0.5, *rounding),
-            Shape::Cone {
-                center,
-                bottom_radius,
-                top_radius,
-                height,
-                ..
-            } => {
-                sdf_map::capped_cone_z(sub(p, *center), *bottom_radius, *top_radius, *height * 0.5)
-            }
-            Shape::Torus {
-                center,
-                radius,
-                angle,
-                ..
-            } => sdf_map::torus_arc_z(sub(p, *center), *radius, *angle),
-            Shape::TorusKnot {
-                major_radius,
-                minor_radius,
-                winding,
-                ..
-            } => sdf_map::torus_knot(p, *major_radius, *minor_radius, *winding),
-            Shape::Line { a, b, radii, .. } => sdf_map::line3(p, *a, *b, *radii),
-            Shape::Extrude2 {
-                profile,
-                half_depth,
-                ..
-            } => sdf_map::extrude2(profile.distance([p[0], p[1]]), p[2], *half_depth),
-            Shape::Revolve2 {
-                profile,
-                radial_offset,
-                ..
-            } => profile.distance([(p[0] * p[0] + p[1] * p[1]).sqrt() - radial_offset, p[2]]),
-            Shape::Matrix {
-                inverse,
-                distance_scale,
-                shape,
-                ..
-            } => shape.distance(matrix_point(*inverse, p)) * distance_scale,
-            Shape::Bend {
-                amount,
-                distance_scale,
-                shape,
-            } => shape.distance(bend_point(p, *amount)) * distance_scale,
-            Shape::Elongate { half_length, shape } => {
-                let q = [
-                    p[0].abs() - half_length[0],
-                    p[1].abs() - half_length[1],
-                    p[2].abs() - half_length[2],
-                ];
-                let q_signed = [
-                    p[0].signum() * q[0].max(0.0),
-                    p[1].signum() * q[1].max(0.0),
-                    p[2].signum() * q[2].max(0.0),
-                ];
-                shape.distance(q_signed) + q[0].max(q[1]).max(q[2]).min(0.0)
-            }
-            Shape::Translate { offset, shape } => shape.distance(sub(p, *offset)),
-            Shape::Scale { factor, shape } => {
-                let local = [p[0] / factor[0], p[1] / factor[1], p[2] / factor[2]];
-                shape.distance(local)
-                    * factor
-                        .iter()
-                        .map(|value| value.abs())
-                        .fold(f32::INFINITY, f32::min)
-            }
-            Shape::Rotate { degrees, shape } => shape.distance(rotate_xyz_inverse(p, *degrees)),
-            Shape::Offset { amount, shape } => shape.distance(p) - amount,
-            Shape::Shell { thickness, shape } => shape.distance(p).abs() - thickness * 0.5,
-            Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
-                shape.distance(p)
-            }
-            Shape::SmoothUnion { k, shapes } => fold_distance(shapes, p, *k, smooth_min),
-            Shape::SmoothIntersection { k, shapes } => fold_distance(shapes, p, *k, smooth_max),
-            Shape::SmoothDifference { k, shapes } => {
-                let mut iter = shapes.iter();
-                let mut result = iter.next().map_or(f32::INFINITY, |shape| shape.distance(p));
-                for shape in iter {
-                    result = smooth_max(result, -shape.distance(p), *k);
-                }
-                result
-            }
-            Shape::Morph { a, b, x } => {
-                let a = a.distance(p);
-                a + (b.distance(p) - a) * x
-            }
-            Shape::Minkowski { planes, .. } => planes
-                .iter()
-                .map(|(normal, support)| dot(p, *normal) - *support)
-                .fold(f32::NEG_INFINITY, f32::max),
-        }
-    }
-
     fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match self {
             Shape::Sphere { center, radius, .. } => {
@@ -1354,24 +1166,6 @@ fn fold_material_wgsl(shapes: &[Shape], p: &str, k: f32, op: &str) -> String {
     material
 }
 
-fn fold_distance(shapes: &[Shape], p: [f32; 3], k: f32, op: fn(f32, f32, f32) -> f32) -> f32 {
-    let mut iter = shapes.iter();
-    let mut result = iter.next().map_or(f32::INFINITY, |shape| shape.distance(p));
-    for shape in iter {
-        result = op(result, shape.distance(p), k);
-    }
-    result
-}
-
-fn fold_distance2(shapes: &[Shape2], p: [f32; 2], k: f32, op: fn(f32, f32, f32) -> f32) -> f32 {
-    let mut iter = shapes.iter();
-    let mut result = iter.next().map_or(f32::INFINITY, |shape| shape.distance(p));
-    for shape in iter {
-        result = op(result, shape.distance(p), k);
-    }
-    result
-}
-
 fn transform_bounds(
     bounds: ([f32; 3], [f32; 3]),
     transform: impl Fn([f32; 3]) -> [f32; 3],
@@ -1558,21 +1352,6 @@ fn transform_bounds2(
     )
 }
 
-fn bend_point2(p: [f32; 2], amount: [f32; 2]) -> [f32; 2] {
-    let angle = amount[0] * p[0] + amount[1] * p[1];
-    let (s, c) = angle.sin_cos();
-    [c * p[0] + s * p[1], -s * p[0] + c * p[1]]
-}
-
-fn bend_point(mut p: [f32; 3], amount: [f32; 3]) -> [f32; 3] {
-    let (s, c) = (amount[0] * p[1]).sin_cos();
-    p = [p[0], c * p[1] + s * p[2], -s * p[1] + c * p[2]];
-    let (s, c) = (amount[1] * p[0]).sin_cos();
-    p = [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]];
-    let (s, c) = (amount[2] * p[0]).sin_cos();
-    [c * p[0] + s * p[1], -s * p[0] + c * p[1], p[2]]
-}
-
 fn bend_point_wgsl(p: &str, amount: [f32; 3]) -> String {
     format!("bend_point(({p}), {})", vec3_wgsl(amount))
 }
@@ -1634,20 +1413,6 @@ fn component_min(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn component_max(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
 }
-fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
-    if k <= 0.0 {
-        return a.min(b);
-    }
-    let h = (k - (a - b).abs()).max(0.0) / k;
-    a.min(b) - h * h * k * 0.25
-}
-fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
-    if k <= 0.0 {
-        return a.max(b);
-    }
-    -smooth_min(-a, -b, k)
-}
-
 fn f(value: f32) -> String {
     let text = value.to_string();
     if text.contains('.') || text.contains('e') || text.contains('E') {
