@@ -1,4 +1,4 @@
-use wesl::{CompileOptions, Compiler, resolver::VirtualResolver};
+use wesl::{resolver::VirtualResolver, CompileOptions, Compiler};
 
 pub fn compose(from: &str, to: &str) -> Result<String, String> {
     let scene_module = if from == to {
@@ -19,31 +19,37 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
 
     let mut resolver = VirtualResolver::new();
     resolver.add_module(
-        "package::main".parse().expect("valid WESL module path"),
-        include_str!("shaders/main.wesl").into(),
+        "package::render::main"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/render/main.wesl").into(),
     );
     resolver.add_module(
-        "package::scene".parse().expect("valid WESL module path"),
+        "package::render::scene"
+            .parse()
+            .expect("valid WESL module path"),
         format!(
-            "import package::sdf_utils::{{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, sd_circle2, sd_rect2, sd_pie2, sd_polygon2, sd_line2, sd_arc2, sd_round_box3, sd_round_cylinder_z, sd_capped_cone_z, sd_torus_arc_z, sd_line3, sd_extrude2, rotate_xyz_inverse, bend_point, bend_point2}};\n{scene_module}"
+            "import package::render::sdf_utils::{{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, sd_circle2, sd_rect2, sd_pie2, sd_polygon2, sd_line2, sd_arc2, sd_round_box3, sd_round_cylinder_z, sd_capped_cone_z, sd_torus_arc_z, sd_line3, sd_extrude2, rotate_xyz_inverse, bend_point, bend_point2}};\n{scene_module}"
         )
         .into(),
     );
     resolver.add_module(
-        "package::sdf_utils"
+        "package::render::sdf_utils"
             .parse()
             .expect("valid WESL module path"),
-        include_str!("shaders/sdf_utils.wesl").into(),
+        include_str!("shaders/render/sdf_utils.wesl").into(),
     );
     resolver.add_module(
-        "package::grid".parse().expect("valid WESL module path"),
-        include_str!("shaders/grid.wesl").into(),
-    );
-    resolver.add_module(
-        "package::render_state"
+        "package::render::grid"
             .parse()
             .expect("valid WESL module path"),
-        include_str!("shaders/render_state.wesl").into(),
+        include_str!("shaders/render/grid.wesl").into(),
+    );
+    resolver.add_module(
+        "package::render::render_state"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/render/render_state.wesl").into(),
     );
 
     let options = CompileOptions {
@@ -51,9 +57,38 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
         ..Default::default()
     };
     Compiler::new_with_resolver(options, resolver)
-        .compile_module(&"package::main".parse().expect("valid WESL module path"))
+        .compile_module(
+            &"package::render::main"
+                .parse()
+                .expect("valid WESL module path"),
+        )
         .map(|compiled| compiled.syntax.to_string())
         .map_err(|error| format!("WESL: {error}"))
+}
+
+pub fn presentation() -> Result<String, String> {
+    let mut resolver = VirtualResolver::new();
+    resolver.add_module(
+        "package::presentation::presentation"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/presentation/presentation.wesl").into(),
+    );
+
+    Compiler::new_with_resolver(
+        CompileOptions {
+            keep_main: true,
+            ..Default::default()
+        },
+        resolver,
+    )
+    .compile_module(
+        &"package::presentation::presentation"
+            .parse()
+            .expect("valid WESL module path"),
+    )
+    .map(|compiled| compiled.syntax.to_string())
+    .map_err(|error| format!("WESL: {error}"))
 }
 
 fn rename_scene_functions(functions: &str, suffix: &str) -> String {

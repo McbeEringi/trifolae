@@ -1,7 +1,7 @@
-import package::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
-import package::grid::{z_axis_overlay, grid_layer};
-import package::render_state::{viewport, camera_distance_fade};
-import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
+import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
+import package::render::grid::{z_axis_overlay, grid_layer};
+import package::render::render_state::{viewport, camera_distance_fade};
+import package::render::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
 
 fn scene_sdf(p: vec3<f32>) -> f32 {
     let blend = pow(viewport.camera.w, 0.3);

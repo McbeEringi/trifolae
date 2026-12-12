@@ -1,4 +1,4 @@
-import package::render_state::{viewport, glyph_atlas, glyph_sampler, camera_distance_fade};
+import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, camera_distance_fade};
 
 fn viewport_pixel_ratio() -> f32 {
     return viewport.view.y / viewport.reference.y;
