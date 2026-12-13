@@ -133,6 +133,17 @@ struct TorusKnotCurve {
     acceleration: vec3<f32>,
 }
 
+fn torus_knot_position(t: f32, major: f32, minor: f32, winding: vec2<i32>) -> vec3<f32> {
+    let meridian = f32(winding.y) * t;
+    let azimuth = f32(winding.x) * t;
+    let radius = major + minor * cos(meridian);
+    return vec3<f32>(
+        radius * cos(azimuth),
+        radius * sin(azimuth),
+        minor * sin(meridian)
+    );
+}
+
 fn torus_knot_curve(t: f32, major: f32, minor: f32, winding: vec2<i32>) -> TorusKnotCurve {
     let p = f32(winding.x);
     let q = f32(winding.y);
@@ -171,7 +182,7 @@ fn torus_knot_seed_distance(probe: vec3<f32>, initial_t: f32, major: f32, minor:
         if abs(curvature) < 1.0e-6 { break; }
         t -= clamp(gradient / curvature, -max_step, max_step);
     }
-    return length(probe - torus_knot_curve(t, major, minor, winding).point);
+    return length(probe - torus_knot_position(t, major, minor, winding));
 }
 
 // Finds the closest point on the periodic centerline using azimuthal and
@@ -181,24 +192,79 @@ public fn sd_torus_knot(p: vec3<f32>, major: f32, minor: f32, winding: vec2<i32>
     let azimuth = atan2(p.y, p.x);
     let meridian = atan2(p.z, radial - major);
     let tau = 6.283185307179586;
-    var best = 1.0e20;
-
-    for (var i = 0; i < winding.x; i += 1) {
-        let t = (azimuth + tau * f32(i)) / f32(winding.x);
-        best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
-    }
-    for (var i = 0; i < winding.y; i += 1) {
-        let t = (meridian + tau * f32(i)) / f32(winding.y);
-        best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
-    }
-
     // Azimuthal projection is degenerate for p=1 at low meridional winding.
-    if winding.x <= 1 {
-        let seeds = max(45 / winding.y, 1);
-        for (var i = 0; i < seeds; i += 1) {
-            let t = tau * f32(i) / f32(seeds);
+    let fallback_seeds = select(0, max(45 / winding.y, 1), winding.x <= 1);
+    let candidate_count = winding.x + winding.y + fallback_seeds;
+
+    // For a very small seed set, refinement is cheaper than sorting candidates.
+    if candidate_count <= 5 {
+        var best = 1.0e20;
+        for (var i = 0; i < candidate_count; i += 1) {
+            var t = 0.0;
+            if i < winding.x {
+                t = (azimuth + tau * f32(i)) / f32(winding.x);
+            } else if i < winding.x + winding.y {
+                let j = i - winding.x;
+                t = (meridian + tau * f32(j)) / f32(winding.y);
+            } else {
+                let j = i - winding.x - winding.y;
+                t = tau * f32(j) / f32(fallback_seeds);
+            }
             best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
         }
+        return best;
+    }
+
+    // Score every projection seed cheaply, then run Newton refinement only
+    // from the four closest candidates instead of refining every seed.
+    var closest_t: array<f32, 4>;
+    var closest_distance: array<f32, 4>;
+    for (var i = 0; i < 4; i += 1) {
+        closest_t[i] = 0.0;
+        closest_distance[i] = 1.0e20;
+    }
+    for (var i = 0; i < candidate_count; i += 1) {
+        var t = 0.0;
+        if i < winding.x {
+            t = (azimuth + tau * f32(i)) / f32(winding.x);
+        } else if i < winding.x + winding.y {
+            let j = i - winding.x;
+            t = (meridian + tau * f32(j)) / f32(winding.y);
+        } else {
+            let j = i - winding.x - winding.y;
+            t = tau * f32(j) / f32(fallback_seeds);
+        }
+        let d = length(p - torus_knot_position(t, major, minor, winding));
+        if d < closest_distance[0] {
+            closest_t[3] = closest_t[2];
+            closest_distance[3] = closest_distance[2];
+            closest_t[2] = closest_t[1];
+            closest_distance[2] = closest_distance[1];
+            closest_t[1] = closest_t[0];
+            closest_distance[1] = closest_distance[0];
+            closest_t[0] = t;
+            closest_distance[0] = d;
+        } else if d < closest_distance[1] {
+            closest_t[3] = closest_t[2];
+            closest_distance[3] = closest_distance[2];
+            closest_t[2] = closest_t[1];
+            closest_distance[2] = closest_distance[1];
+            closest_t[1] = t;
+            closest_distance[1] = d;
+        } else if d < closest_distance[2] {
+            closest_t[3] = closest_t[2];
+            closest_distance[3] = closest_distance[2];
+            closest_t[2] = t;
+            closest_distance[2] = d;
+        } else if d < closest_distance[3] {
+            closest_t[3] = t;
+            closest_distance[3] = d;
+        }
+    }
+
+    var best = 1.0e20;
+    for (var i = 0; i < 4; i += 1) {
+        best = min(best, torus_knot_seed_distance(p, closest_t[i], major, minor, winding));
     }
     return best;
 }
