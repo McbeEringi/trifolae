@@ -127,31 +127,80 @@ public fn sd_torus_arc_z(p: vec3<f32>, radius: f32, angle: f32) -> f32 {
     return length(vec2<f32>(d, p.z));
 }
 
-public fn sd_torus_knot(p: vec3<f32>, major: f32, minor: f32, winding: vec2<i32>) -> f32 {
-    let steps = clamp(32 * max(winding.x, winding.y), 128, 1024);
-    let inv_steps = 1.0 / f32(steps);
-    let dp = 6.283185307179586 * f32(winding.x) * inv_steps;
-    let dq = 6.283185307179586 * f32(winding.y) * inv_steps;
-    let rot_p = vec2<f32>(cos(dp), sin(dp));
-    let rot_q = vec2<f32>(cos(dq), sin(dq));
-    var phase_p = vec2<f32>(1.0, 0.0);
-    var phase_q = vec2<f32>(1.0, 0.0);
-    var previous = vec3<f32>(major + minor, 0.0, 0.0);
-    var min_distance_sq = 1.0e30;
+struct TorusKnotCurve {
+    point: vec3<f32>,
+    velocity: vec3<f32>,
+    acceleration: vec3<f32>,
+}
 
-    for (var i = 0; i < steps; i += 1) {
-        phase_p = vec2<f32>(phase_p.x * rot_p.x - phase_p.y * rot_p.y, phase_p.y * rot_p.x + phase_p.x * rot_p.y);
-        phase_q = vec2<f32>(phase_q.x * rot_q.x - phase_q.y * rot_q.y, phase_q.y * rot_q.x + phase_q.x * rot_q.y);
-        let radius = major + minor * phase_q.x;
-        let next = vec3<f32>(radius * phase_p.x, radius * phase_p.y, minor * phase_q.y);
-        let ba = next - previous;
-        let pa = p - previous;
-        let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-20), 0.0, 1.0);
-        let delta = pa - ba * h;
-        min_distance_sq = min(min_distance_sq, dot(delta, delta));
-        previous = next;
+fn torus_knot_curve(t: f32, major: f32, minor: f32, winding: vec2<i32>) -> TorusKnotCurve {
+    let p = f32(winding.x);
+    let q = f32(winding.y);
+    let cq = cos(q * t);
+    let sq = sin(q * t);
+    let radius = major + minor * cq;
+    let radius_velocity = -minor * q * sq;
+    let radius_acceleration = -minor * q * q * cq;
+    let azimuth = p * t;
+    let ca = cos(azimuth);
+    let sa = sin(azimuth);
+
+    return TorusKnotCurve(
+        vec3<f32>(radius * ca, radius * sa, minor * sq),
+        vec3<f32>(
+            radius_velocity * ca - radius * p * sa,
+            radius_velocity * sa + radius * p * ca,
+            minor * q * cq
+        ),
+        vec3<f32>(
+            radius_acceleration * ca - 2.0 * radius_velocity * p * sa - radius * p * p * ca,
+            radius_acceleration * sa + 2.0 * radius_velocity * p * ca - radius * p * p * sa,
+            -minor * q * q * sq
+        )
+    );
+}
+
+fn torus_knot_seed_distance(probe: vec3<f32>, initial_t: f32, major: f32, minor: f32, winding: vec2<i32>) -> f32 {
+    var t = initial_t;
+    let max_step = 3.141592653589793 / f32(max(winding.x, winding.y));
+    for (var step = 0; step < 3; step += 1) {
+        let curve = torus_knot_curve(t, major, minor, winding);
+        let offset = probe - curve.point;
+        let gradient = -2.0 * dot(offset, curve.velocity);
+        let curvature = 2.0 * (dot(curve.velocity, curve.velocity) - dot(offset, curve.acceleration));
+        if abs(curvature) < 1.0e-6 { break; }
+        t -= clamp(gradient / curvature, -max_step, max_step);
     }
-    return sqrt(min_distance_sq);
+    return length(probe - torus_knot_curve(t, major, minor, winding).point);
+}
+
+// Finds the closest point on the periodic centerline using azimuthal and
+// meridional projections as Newton seeds. Coordinates use +Z as the up axis.
+public fn sd_torus_knot(p: vec3<f32>, major: f32, minor: f32, winding: vec2<i32>) -> f32 {
+    let radial = length(p.xy);
+    let azimuth = atan2(p.y, p.x);
+    let meridian = atan2(p.z, radial - major);
+    let tau = 6.283185307179586;
+    var best = 1.0e20;
+
+    for (var i = 0; i < winding.x; i += 1) {
+        let t = (azimuth + tau * f32(i)) / f32(winding.x);
+        best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
+    }
+    for (var i = 0; i < winding.y; i += 1) {
+        let t = (meridian + tau * f32(i)) / f32(winding.y);
+        best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
+    }
+
+    // Azimuthal projection is degenerate for p=1 at low meridional winding.
+    if winding.x <= 1 {
+        let seeds = max(45 / winding.y, 1);
+        for (var i = 0; i < seeds; i += 1) {
+            let t = tau * f32(i) / f32(seeds);
+            best = min(best, torus_knot_seed_distance(p, t, major, minor, winding));
+        }
+    }
+    return best;
 }
 
 public fn sd_line3(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, radii: vec2<f32>) -> f32 {

@@ -77,19 +77,18 @@ pub fn compile(source: &str) -> Result<Scene, String> {
             make_torus(&radius, number(&angle)?)
         },
     );
-    // Temporarily disabled: the sampled centerline map is too expensive for interactive use.
-    // engine.register_fn(
-    //     "torus_knot",
-    //     |major_radius: Dynamic, winding: Array| -> EvalResult<Shape> {
-    //         make_torus_knot(&major_radius, None, &winding)
-    //     },
-    // );
-    // engine.register_fn(
-    //     "torus_knot",
-    //     |major_radius: Dynamic, minor_radius: Dynamic, winding: Array| -> EvalResult<Shape> {
-    //         make_torus_knot(&major_radius, Some(&minor_radius), &winding)
-    //     },
-    // );
+    engine.register_fn(
+        "torus_knot",
+        |major_radius: Dynamic, winding: Array| -> EvalResult<Shape> {
+            make_torus_knot(&major_radius, None, &winding)
+        },
+    );
+    engine.register_fn(
+        "torus_knot",
+        |major_radius: Dynamic, minor_radius: Dynamic, winding: Array| -> EvalResult<Shape> {
+            make_torus_knot(&major_radius, Some(&minor_radius), &winding)
+        },
+    );
     engine.register_fn("circle", |radius: Dynamic| -> EvalResult<Shape2> {
         Ok(Shape2::Circle {
             radius: positive(number(&radius)?)?,
@@ -983,7 +982,6 @@ fn make_torus(radius: &Dynamic, angle: f32) -> EvalResult<Shape> {
     })
 }
 
-#[allow(dead_code)] // Temporarily disabled together with the Rhai registration.
 fn make_torus_knot(
     major_radius: &Dynamic,
     minor_radius: Option<&Dynamic>,
@@ -1003,7 +1001,6 @@ fn make_torus_knot(
     })
 }
 
-#[allow(dead_code)]
 fn torus_winding(values: &Array) -> EvalResult<[i32; 2]> {
     let [p, q] = values.as_slice() else {
         return Err("torus_knotのpqには[p, q]を指定してください".into());

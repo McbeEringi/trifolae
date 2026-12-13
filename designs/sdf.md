@@ -71,13 +71,12 @@
 |---|---|
 | `line(a?<Vec3>=[0,0,0], b<Vec3>, r?<Num\|Num[2]>=0)` | 線分ab rはそれぞれの座標での径 |
 | `torus(r<Num>, angle?<Num>=2*PI())` | XY平面上の円弧状の中心線。angleで弧の範囲を指定 |
+| `torus_knot(r_maj<Num>,pq<Int[2]>)` | (p,q)型トーラス結び目の中心線。`r_min=r_maj/2` |
+| `torus_knot(r_maj<Num>,r_min<Num>,pq<Int[2]>)` | `r_min`を指定した(p,q)型トーラス結び目の中心線 |
 <!-- | `quad(a<Vec3>, b<Vec3>, c<Vec3>)` | 二次ベジェ曲線 | -->
 <!-- | `cubic(a<Vec3>, b<Vec3>, c<Vec3>, c<Vec3>)` | 三次ベジェ曲線 | -->
-<!-- Temporarily disabled: expensive sampled centerline evaluation. -->
-<!-- | `torus_knot(r_maj<Num>,pq<Int[2]>)` | (p,q)型トーラス結び目。`r_min=r_maj/2` | -->
-<!-- | `torus_knot(r_maj<Num>,r_min<Num>,pq<Int[2]>)` | `r_min`を指定した(p,q)型トーラス結び目 | -->
 
-<!-- トーラス結び目の中心線は`((r_maj + r_min cos(qt)) cos(pt), (r_maj + r_min cos(qt)) sin(pt), r_min sin(qt))`です。`p`と`q`は1〜32の互いに素な整数です。断面の太さは`.offset(r)`で指定します。 -->
+トーラス結び目の中心線は`((r_maj + r_min cos(qt)) cos(pt), (r_maj + r_min cos(qt)) sin(pt), r_min sin(qt))`です。`p`と`q`は1〜32の互いに素な整数です。断面の太さは`.offset(r)`で指定します。
 
 ## 形状メソッド
 
