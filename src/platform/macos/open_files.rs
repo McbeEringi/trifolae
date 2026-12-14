@@ -7,7 +7,7 @@ use objc2_foundation::{
 };
 use winit::event_loop::EventLoopProxy;
 
-use crate::UserEvent;
+use crate::app::UserEvent;
 
 const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
 const OPEN_DOCUMENTS_EVENT_ID: u32 = u32::from_be_bytes(*b"odoc");

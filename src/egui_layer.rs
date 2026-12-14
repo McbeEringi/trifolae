@@ -1,6 +1,9 @@
 use std::collections::VecDeque;
 
-use crate::{Camera, CameraView, PanelActions, io};
+use crate::{
+    camera::{Camera, CameraView},
+    io, mesh,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WelcomeAction {
@@ -54,6 +57,18 @@ pub(crate) fn show_file_drop_overlay(ctx: &egui::Context) {
         egui::FontId::proportional(28.0),
         egui::Color32::WHITE,
     );
+}
+
+#[derive(Default)]
+pub(crate) struct PanelActions {
+    pub(crate) reset_camera: bool,
+    pub(crate) fps_limit: Option<u32>,
+    pub(crate) render_resolution_percent: Option<u32>,
+    pub(crate) fov_degrees: Option<f32>,
+    pub(crate) orthographic: Option<bool>,
+    pub(crate) show_guides: Option<bool>,
+    pub(crate) camera_view: Option<CameraView>,
+    pub(crate) export_format: Option<mesh::ExportFormat>,
 }
 
 pub(crate) fn show_log_panel(

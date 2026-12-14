@@ -1,0 +1,508 @@
+mod camera_controls;
+mod event_loop;
+mod export;
+mod scene_files;
+mod touch;
+mod viewport;
+mod window_events;
+
+use touch::TouchGesture;
+
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicU32},
+    time::{Duration, Instant},
+};
+
+#[cfg(target_os = "linux")]
+use winit::event::TouchPhase;
+use winit::{event_loop::EventLoop, keyboard::ModifiersState, window::Window};
+
+#[cfg(target_os = "macos")]
+use crate::platform;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::desktop_theme;
+#[cfg(target_os = "windows")]
+use crate::platform::windows::precision_touchpad as windows_ptp;
+use crate::{
+    camera::{Camera, CameraView, REFERENCE_CUBE_SIZE_MM},
+    egui_layer, io, mesh, rhai_scene, scene, shader, wgpu_layer, wgpu_util,
+};
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum CameraKey {
+    OrbitLeft,
+    OrbitRight,
+    OrbitUp,
+    OrbitDown,
+    PanLeft,
+    PanRight,
+    PanForward,
+    PanBackward,
+    Raise,
+    Lower,
+    ZoomIn,
+    ZoomOut,
+}
+
+struct State {
+    // Drop UI/clipboard handles first, then GPU resources, and keep the window alive
+    // until after the surface has been released.
+    egui_winit: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+    egui_ctx: egui::Context,
+    pipeline: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    scene_bind_group_layout: wgpu::BindGroupLayout,
+    present_bind_group_layout: wgpu::BindGroupLayout,
+    present_pipeline: wgpu::RenderPipeline,
+    frame_targets: wgpu_layer::SceneFrameTargets,
+    _glyph_texture: wgpu::Texture,
+    glyph_view: wgpu::TextureView,
+    glyph_sampler: wgpu::Sampler,
+    resolution: wgpu::Buffer,
+    surface: wgpu::Surface<'static>,
+    queue: wgpu::Queue,
+    device: wgpu::Device,
+    config: wgpu::SurfaceConfiguration,
+    logs: VecDeque<String>,
+    scene_view_height: u32,
+    scene_input: io::SceneInput,
+    welcome_open: bool,
+    file_drop_hovered: bool,
+    file_dialog_busy: bool,
+    export_busy: bool,
+    export_progress: Option<Arc<AtomicU32>>,
+    export_progress_percent: u32,
+    event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    scene: scene::Scene,
+    current_functions: String,
+    morph_started: Instant,
+    morph_duration: Duration,
+    last_reload_check: Instant,
+    camera: Camera,
+    reset_camera: Camera,
+    show_guides: bool,
+    dragging: bool,
+    panning: bool,
+    last_cursor: Option<(f64, f64)>,
+    last_cursor_at: Option<Instant>,
+    orbit_velocity: [f32; 2],
+    last_orbit_input: Option<Instant>,
+    orbit_samples: VecDeque<(Instant, [f32; 2], f32)>,
+    orbit_input_distance: f32,
+    zoom_velocity: f32,
+    last_zoom_input: Option<Instant>,
+    zoom_samples: VecDeque<(Instant, f32, f32)>,
+    touch_points: BTreeMap<u64, [f64; 2]>,
+    touch_gesture: TouchGesture,
+    touch_pinch_distance: f64,
+    touch_started_at: Option<Instant>,
+    touch_start_position: [f64; 2],
+    touch_moved: bool,
+    touch_pan_armed_at: Option<Instant>,
+    last_frame: Instant,
+    camera_target: Camera,
+    held_camera_keys: std::collections::HashSet<CameraKey>,
+    keyboard_camera_suppressed: bool,
+    wgpu_frames: u32,
+    fps_updated_at: Instant,
+    next_fps_update_at: Instant,
+    fps: f32,
+    fps_limit: u32,
+    render_resolution_percent: u32,
+    preview_valid: bool,
+    full_resolution_valid: bool,
+    quality_fade_started: Option<Instant>,
+    capture_pending: bool,
+    export_format: mesh::ExportFormat,
+    export_path: Option<PathBuf>,
+    scene_revision: u64,
+    next_frame_at: Instant,
+    fps_refresh_only: bool,
+    redraw_requested: bool,
+    animation_active: bool,
+    animation_started: Instant,
+    modifiers: ModifiersState,
+    window: Arc<Window>,
+    #[cfg(target_os = "windows")]
+    windows_borderless_restore: Option<WindowsWindowRestore>,
+    #[cfg(target_os = "windows")]
+    windows_ptp_momentum_seen: bool,
+    #[cfg(target_os = "macos")]
+    macos_trackpad_scroll_active: bool,
+    #[cfg(target_os = "macos")]
+    macos_trackpad_native_momentum: bool,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct WindowsWindowRestore {
+    maximized: bool,
+    decorated: bool,
+}
+
+fn is_rhai_scene_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("rhai"))
+}
+
+impl State {
+    async fn new(
+        window: Arc<Window>,
+        scene_input: io::SceneInput,
+        startup_error: Option<String>,
+        event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    ) -> Self {
+        let size = window.inner_size();
+        let welcome_open = !scene_input.has_path();
+        let source = scene_input.initial_source().to_owned();
+        let (scene, initial_scene_error) = match rhai_scene::compile(&source) {
+            Ok(scene) => (scene, None),
+            Err(error) => (
+                rhai_scene::compile(io::default_scene_source())
+                    .expect("compile built-in fallback scene"),
+                Some(error),
+            ),
+        };
+        let scene_function = scene.wgsl();
+        let (scene_min, scene_max) = scene.bounds();
+        let scene_frame_size = (0..3)
+            .map(|axis| scene_max[axis] - scene_min[axis])
+            .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
+        let initial_scene_view_height = size
+            .height
+            .saturating_sub((132.0 * window.scale_factor() as f32) as u32)
+            .max(1);
+        let mut initial_camera = Camera::default();
+        initial_camera.distance = wgpu_layer::fit_distance_for_cube(
+            initial_camera,
+            size.width,
+            initial_scene_view_height,
+            scene_frame_size,
+            0.72,
+        );
+        let initial_focal = 1.0 / (initial_camera.fov_degrees.to_radians() * 0.5).tan();
+        initial_camera.ortho_half_height = initial_camera.distance / initial_focal;
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("create surface");
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .expect("no compatible GPU adapter found");
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .expect("create GPU device");
+
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("surface is not supported by this adapter");
+        config.present_mode = wgpu::PresentMode::Fifo;
+        surface.configure(&device, &config);
+
+        let (glyph_texture, glyph_view, glyph_sampler) =
+            wgpu_util::create_glyph_atlas(&device, &queue);
+
+        let resolution = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport and visual scales"),
+            size: 112,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &resolution,
+            0,
+            &wgpu_layer::camera_bytes(
+                config.width,
+                initial_scene_view_height,
+                config.width,
+                initial_scene_view_height,
+                initial_camera,
+                true,
+                0.0,
+                egui::Visuals::light().panel_fill,
+            ),
+        );
+
+        let mut logs = VecDeque::new();
+        logs.push_back("アプリケーションを起動しました".to_string());
+        if let Some(error) = initial_scene_error {
+            eprintln!("シーン記述のエラー（監視を継続し、前回表示用のシーンを表示）: {error}");
+            logs.push_back(format!("シーン記述のエラー: {error}"));
+        }
+        if let Some(error) = startup_error {
+            eprintln!("起動時のシーンファイルを開けません: {error}");
+            logs.push_back(format!("起動時のシーンファイルを開けません: {error}"));
+        }
+
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("SDF uniforms and coordinate glyph atlas"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let (present_bind_group_layout, present_pipeline) =
+            wgpu_layer::create_present_pipeline(&device, config.format);
+        let frame_targets = wgpu_layer::SceneFrameTargets::new(
+            &device,
+            &queue,
+            config.width,
+            initial_scene_view_height,
+            config.width,
+            initial_scene_view_height,
+            config.format,
+            &layout,
+            &present_bind_group_layout,
+            &resolution,
+            &glyph_view,
+            &glyph_sampler,
+        );
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("SDF pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader_source =
+            shader::compose(&scene_function, &scene_function).expect("compose WESL shader");
+        let pipeline =
+            wgpu_layer::create_pipeline(&device, config.format, &pipeline_layout, &shader_source);
+        let egui_ctx = egui::Context::default();
+        // Wayland may not report a system theme; prefer a usable light default there.
+        egui_ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
+        egui_layer::install_japanese_font(&egui_ctx);
+        let egui_winit = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            window.as_ref(),
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(device.limits().max_texture_dimension_2d as usize),
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(
+            &device,
+            config.format,
+            egui_wgpu::RendererOptions::default(),
+        );
+
+        // Keep the bind group alive by storing it with the pipeline's resources.
+        Self {
+            egui_winit,
+            egui_renderer,
+            egui_ctx,
+            pipeline,
+            pipeline_layout,
+            scene_bind_group_layout: layout,
+            present_bind_group_layout,
+            present_pipeline,
+            frame_targets,
+            _glyph_texture: glyph_texture,
+            glyph_view,
+            glyph_sampler,
+            resolution,
+            surface,
+            queue,
+            device,
+            config,
+            logs,
+            scene_view_height: initial_scene_view_height,
+            scene_input,
+            welcome_open,
+            file_drop_hovered: false,
+            file_dialog_busy: false,
+            export_busy: false,
+            export_progress: None,
+            export_progress_percent: 0,
+            event_loop_proxy,
+            scene,
+            current_functions: scene_function,
+            morph_started: Instant::now(),
+            morph_duration: Duration::from_millis(100),
+            last_reload_check: Instant::now(),
+            camera: initial_camera,
+            reset_camera: initial_camera,
+            show_guides: true,
+            dragging: false,
+            panning: false,
+            last_cursor: None,
+            last_cursor_at: None,
+            orbit_velocity: [0.0; 2],
+            last_orbit_input: None,
+            orbit_samples: VecDeque::new(),
+            orbit_input_distance: 0.0,
+            zoom_velocity: 0.0,
+            last_zoom_input: None,
+            zoom_samples: VecDeque::new(),
+            touch_points: BTreeMap::new(),
+            touch_gesture: TouchGesture::Idle,
+            touch_pinch_distance: 0.0,
+            touch_started_at: None,
+            touch_start_position: [0.0; 2],
+            touch_moved: false,
+            touch_pan_armed_at: None,
+            last_frame: Instant::now(),
+            camera_target: initial_camera,
+            held_camera_keys: HashSet::new(),
+            keyboard_camera_suppressed: false,
+            wgpu_frames: 0,
+            fps_updated_at: Instant::now(),
+            next_fps_update_at: Instant::now() + Duration::from_millis(250),
+            fps: 0.0,
+            fps_limit: 60,
+            render_resolution_percent: 50,
+            preview_valid: false,
+            full_resolution_valid: false,
+            quality_fade_started: None,
+            capture_pending: false,
+            export_format: mesh::ExportFormat::Stl,
+            export_path: None,
+            scene_revision: 0,
+            next_frame_at: Instant::now(),
+            fps_refresh_only: false,
+            redraw_requested: true,
+            animation_active: false,
+            animation_started: Instant::now(),
+            modifiers: ModifiersState::empty(),
+            window,
+            #[cfg(target_os = "windows")]
+            windows_borderless_restore: None,
+            #[cfg(target_os = "windows")]
+            windows_ptp_momentum_seen: false,
+            #[cfg(target_os = "macos")]
+            macos_trackpad_scroll_active: false,
+            #[cfg(target_os = "macos")]
+            macos_trackpad_native_momentum: false,
+        }
+    }
+
+    fn push_log(&mut self, message: &str) {
+        self.logs.push_back(message.to_string());
+        self.logs.truncate(256);
+        self.redraw_requested = true;
+        self.fps_refresh_only = false;
+    }
+}
+
+pub(crate) enum UserEvent {
+    SceneDialogFinished(Result<Option<io::SceneInput>, String>),
+    ExportDialogFinished(Result<Option<PathBuf>, String>),
+    MeshExportFinished {
+        path: PathBuf,
+        format: mesh::ExportFormat,
+        scene_revision: u64,
+        result: Result<(usize, usize), String>,
+    },
+    #[cfg(target_os = "linux")]
+    WaylandPinch(f32, TouchPhase),
+    #[cfg(target_os = "linux")]
+    ThemeChanged(desktop_theme::Scheme),
+    #[cfg(target_os = "linux")]
+    WaylandDndHover(bool),
+    #[cfg(target_os = "linux")]
+    WaylandDndDrop(Vec<PathBuf>),
+    #[cfg(target_os = "macos")]
+    MacOpenFiles(Vec<PathBuf>),
+}
+
+struct App {
+    state: Option<State>,
+    scene_input: Option<io::SceneInput>,
+    startup_error: Option<String>,
+    startup_editor_path: Option<PathBuf>,
+    dropped_scene_candidates: Vec<PathBuf>,
+    pending_external_open_files: Vec<PathBuf>,
+    event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    #[cfg(target_os = "linux")]
+    theme_listener_started: bool,
+    #[cfg(target_os = "linux")]
+    wayland_input_listener_started: bool,
+    #[cfg(target_os = "windows")]
+    precision_touchpad: windows_ptp::PrecisionTouchpad,
+    #[cfg(target_os = "macos")]
+    _open_files_handler: platform::macos::open_files::OpenFilesHandler,
+}
+
+pub(crate) fn run(scene_arg: Option<PathBuf>) {
+    let (scene_input, startup_error, startup_editor_path) = match scene_arg {
+        Some(path) => match io::open_scene(Some(path.clone())) {
+            Ok(input) => {
+                let editor_path = is_rhai_scene_file(&path).then_some(path);
+                (input, None, editor_path)
+            }
+            Err(error) => (
+                io::open_scene(None).expect("create default scene"),
+                Some(error),
+                None,
+            ),
+        },
+        None => (
+            io::open_scene(None).expect("create default scene"),
+            None,
+            None,
+        ),
+    };
+    let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "windows")]
+    let precision_touchpad = windows_ptp::PrecisionTouchpad::new();
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        event_loop_builder.with_msg_hook(precision_touchpad.message_hook());
+    }
+    let event_loop = event_loop_builder.build().expect("create event loop");
+    #[cfg(target_os = "macos")]
+    let open_files_handler =
+        platform::macos::open_files::OpenFilesHandler::install(event_loop.create_proxy());
+    let mut app = App {
+        state: None,
+        scene_input: Some(scene_input),
+        startup_error,
+        startup_editor_path,
+        dropped_scene_candidates: Vec::new(),
+        pending_external_open_files: Vec::new(),
+        event_loop_proxy: event_loop.create_proxy(),
+        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "linux")]
+        theme_listener_started: false,
+        #[cfg(target_os = "linux")]
+        wayland_input_listener_started: false,
+        #[cfg(target_os = "windows")]
+        precision_touchpad,
+        #[cfg(target_os = "macos")]
+        _open_files_handler: open_files_handler,
+    };
+    event_loop.run_app(&mut app).expect("run application");
+}

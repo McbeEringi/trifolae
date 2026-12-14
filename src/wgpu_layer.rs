@@ -1,4 +1,4 @@
-use crate::Camera;
+use crate::camera::Camera;
 
 pub(crate) struct SceneFrameTargets {
     textures: [wgpu::Texture; 2],
