@@ -1943,10 +1943,6 @@ enum UserEvent {
     WaylandDndDrop(Vec<PathBuf>),
     #[cfg(target_os = "macos")]
     MacOpenFiles(Vec<PathBuf>),
-    #[cfg(target_os = "macos")]
-    MacExport,
-    #[cfg(target_os = "macos")]
-    MacExportAs,
 }
 
 struct App {
@@ -1965,8 +1961,6 @@ struct App {
     precision_touchpad: windows_ptp::PrecisionTouchpad,
     #[cfg(target_os = "macos")]
     _open_files_handler: platform::macos::open_files::OpenFilesHandler,
-    #[cfg(target_os = "macos")]
-    _mac_menu: Option<platform::macos::menu::MacMenu>,
 }
 
 impl App {
@@ -2061,11 +2055,6 @@ impl ApplicationHandler<UserEvent> for App {
             self.startup_error.take(),
             self.event_loop_proxy.clone(),
         )));
-        #[cfg(target_os = "macos")]
-        match platform::macos::menu::MacMenu::install(self.event_loop_proxy.clone()) {
-            Ok(menu) => self._mac_menu = Some(menu),
-            Err(error) => eprintln!("macOSメニューを初期化できません: {error}"),
-        }
         if let (Some(state), Some(path)) = (&mut self.state, self.startup_editor_path.take()) {
             state.open_external_editor(&path);
         }
@@ -2597,24 +2586,6 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            #[cfg(target_os = "macos")]
-            UserEvent::MacExport => {
-                if let Some(state) = &mut self.state {
-                    state.export_mesh();
-                    state.redraw_requested = true;
-                    state.fps_refresh_only = false;
-                    state.window.request_redraw();
-                }
-            }
-            #[cfg(target_os = "macos")]
-            UserEvent::MacExportAs => {
-                if let Some(state) = &mut self.state {
-                    state.export_mesh_as();
-                    state.redraw_requested = true;
-                    state.fps_refresh_only = false;
-                    state.window.request_redraw();
-                }
-            }
             UserEvent::SceneDialogFinished(result) => {
                 if let Some(state) = &mut self.state {
                     state.complete_scene_dialog(result);
@@ -3060,11 +3031,6 @@ fn main() {
         ),
     };
     let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        event_loop_builder.with_default_menu(false);
-    }
     #[cfg(target_os = "windows")]
     let precision_touchpad = windows_ptp::PrecisionTouchpad::new();
     #[cfg(target_os = "windows")]
@@ -3093,8 +3059,6 @@ fn main() {
         precision_touchpad,
         #[cfg(target_os = "macos")]
         _open_files_handler: open_files_handler,
-        #[cfg(target_os = "macos")]
-        _mac_menu: None,
     };
     event_loop.run_app(&mut app).expect("run application");
 }
