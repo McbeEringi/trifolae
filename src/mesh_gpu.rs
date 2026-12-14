@@ -703,21 +703,9 @@ fn build_tile(
                 if intersections[cell].is_empty() {
                     continue;
                 }
-                let center = [
-                    origin[0] + (region.min[0] as f32 + x as f32 + 0.5) * spacing[0],
-                    origin[1] + (region.min[1] as f32 + y as f32 + 0.5) * spacing[1],
-                    origin[2] + (region.min[2] as f32 + z as f32 + 0.5) * spacing[2],
-                ];
-                let mut vertex = solve_qef(&intersections[cell], center);
                 let lower = position(x, y, z);
-                let upper = [
-                    lower[0] + spacing[0],
-                    lower[1] + spacing[1],
-                    lower[2] + spacing[2],
-                ];
-                for axis in 0..3 {
-                    vertex[axis] = vertex[axis].clamp(lower[axis], upper[axis]);
-                }
+                let upper = position(x + 1, y + 1, z + 1);
+                let vertex = solve_qef(&intersections[cell], lower, upper);
                 cell_vertices[cell] = Some(vertices.len() as u32);
                 vertices.push(Vertex {
                     position: vertex,
@@ -805,13 +793,21 @@ fn build_tile(
     Ok(MeshTile { vertices, faces })
 }
 
-fn solve_qef(samples: &[([f32; 3], [f32; 3])], center: [f32; 3]) -> [f32; 3] {
+fn solve_qef(
+    samples: &[([f32; 3], [f32; 3])],
+    lower: [f32; 3],
+    upper: [f32; 3],
+) -> [f32; 3] {
+    let center = std::array::from_fn::<_, 3, _>(|i| {
+        (f64::from(lower[i]) + f64::from(upper[i])) * 0.5
+    });
+    let lo = std::array::from_fn::<_, 3, _>(|i| f64::from(lower[i]) - center[i]);
+    let hi = std::array::from_fn::<_, 3, _>(|i| f64::from(upper[i]) - center[i]);
+    let dot64 = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
     let mut matrix = [[0.0_f64; 4]; 3];
     for (point, normal) in samples {
         let n = normal.map(f64::from);
-        let d = (0..3)
-            .map(|axis| n[axis] * f64::from(point[axis]))
-            .sum::<f64>();
+        let d = dot64(n, std::array::from_fn(|i| f64::from(point[i]) - center[i]));
         for i in 0..3 {
             for j in 0..3 {
                 matrix[i][j] += n[i] * n[j];
@@ -819,17 +815,71 @@ fn solve_qef(samples: &[([f32; 3], [f32; 3])], center: [f32; 3]) -> [f32; 3] {
             matrix[i][3] += n[i] * d;
         }
     }
-    for i in 0..3 {
-        matrix[i][i] += 1.0e-6;
-        matrix[i][3] += 1.0e-6 * f64::from(center[i]);
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[i] += 1.0e-6;
     }
+
+    // Most cells have an interior minimizer. Only search the box boundary
+    // when the unconstrained solution lies outside it.
+    let unconstrained = solve_3x3(matrix);
+    let inside = |v: [f64; 3]| (0..3).all(|i| (lo[i]..=hi[i]).contains(&v[i]));
+    let solution = if inside(unconstrained) {
+        unconstrained
+    } else {
+        let mut best = [0.0; 3];
+        let mut best_error = f64::INFINITY;
+        let mut consider = |v: [f64; 3]| {
+            if inside(v) {
+                // The additive constant in the QEF is independent of v.
+                let error = (0..3)
+                    .map(|i| {
+                        v[i] * ((0..3).map(|j| matrix[i][j] * v[j]).sum::<f64>()
+                            - 2.0 * matrix[i][3])
+                    })
+                    .sum::<f64>();
+                if error < best_error {
+                    (best, best_error) = (v, error);
+                }
+            }
+        };
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            let (a, b, c) = (matrix[j][j], matrix[j][k], matrix[k][k]);
+            let determinant = a * c - b * b;
+            for bound in [lo[i], hi[i]] {
+                let u = matrix[j][3] - matrix[j][i] * bound;
+                let w = matrix[k][3] - matrix[k][i] * bound;
+                let mut v = [0.0; 3];
+                v[i] = bound;
+                // Face interior: solve its 2D quadratic without clamping.
+                v[j] = (c * u - b * w) / determinant;
+                v[k] = (a * w - b * u) / determinant;
+                consider(v);
+
+                // Each edge is a 1D solve. Its clamp also covers corners.
+                for edge in [lo[j], hi[j]] {
+                    v[j] = edge;
+                    v[k] = ((w - b * edge) / c).clamp(lo[k], hi[k]);
+                    consider(v);
+                }
+                for edge in [lo[k], hi[k]] {
+                    v[j] = ((u - b * edge) / a).clamp(lo[j], hi[j]);
+                    v[k] = edge;
+                    consider(v);
+                }
+            }
+        }
+        best
+    };
+    std::array::from_fn(|i| (solution[i] + center[i]) as f32)
+}
+
+fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
     for column in 0..3 {
         let pivot = (column..3)
             .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
             .unwrap();
-        if matrix[pivot][column].abs() < 1.0e-12 {
-            return center;
-        }
         matrix.swap(column, pivot);
         let divisor = matrix[column][column];
         for j in column..4 {
@@ -844,11 +894,42 @@ fn solve_qef(samples: &[([f32; 3], [f32; 3])], center: [f32; 3]) -> [f32; 3] {
             }
         }
     }
-    [
-        matrix[0][3] as f32,
-        matrix[1][3] as f32,
-        matrix[2][3] as f32,
-    ]
+    std::array::from_fn(|i| matrix[i][3])
+}
+
+#[cfg(test)]
+mod qef_tests {
+    use super::solve_qef;
+
+    #[test]
+    fn minimizes_slanted_qef_on_cell_face() {
+        // The intersection is (1.5, 0.25), outside x <= 1.
+        // Coordinate clamping would leave y at 0.25; the optimal face
+        // solution compensates in y while z stays at the cell center.
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        let samples = [
+            ([0.75, 1.0, 0.5], [d, d, 0.0]),
+            ([1.0, 0.25, 0.5], [0.0, 1.0, 0.0]),
+        ];
+        let v = solve_qef(&samples, [0.0; 3], [1.0; 3]);
+        for (actual, expected) in v.into_iter().zip([1.0, 5.0 / 12.0, 0.5]) {
+            assert!((actual - expected).abs() < 1.0e-5, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn preserves_interior_feature() {
+        let point = [0.2, 0.4, 0.8];
+        let samples = [
+            (point, [1.0, 0.0, 0.0]),
+            (point, [0.0, 1.0, 0.0]),
+            (point, [0.0, 0.0, 1.0]),
+        ];
+        let v = solve_qef(&samples, [0.0; 3], [1.0; 3]);
+        for (actual, expected) in v.into_iter().zip(point) {
+            assert!((actual - expected).abs() < 1.0e-5, "{v:?}");
+        }
+    }
 }
 
 fn compact_mesh(vertices: &mut Vec<Vertex>, faces: &mut Vec<[u32; 3]>) {
