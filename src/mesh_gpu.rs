@@ -703,9 +703,10 @@ fn build_tile(
                 if intersections[cell].is_empty() {
                     continue;
                 }
-                let lower = position(x, y, z);
-                let upper = position(x + 1, y + 1, z + 1);
-                let vertex = solve_qef(&intersections[cell], lower, upper);
+                let samples = &intersections[cell];
+                let (lower, upper) =
+                    feature_bounds(samples, position(x, y, z), position(x + 1, y + 1, z + 1));
+                let vertex = solve_qef(samples, lower, upper);
                 cell_vertices[cell] = Some(vertices.len() as u32);
                 vertices.push(Vertex {
                     position: vertex,
@@ -791,6 +792,36 @@ fn build_tile(
     }
     compact_mesh(&mut vertices, &mut faces);
     Ok(MeshTile { vertices, faces })
+}
+
+// A sharp feature can cross the surface between dual cells without passing
+// through every contributing cell. A strict box fit clips these vertices off
+// the feature. Keep the original box on smooth cells and allow bounded
+// extrapolation only where the Hermite data supports two distinct planes.
+fn feature_bounds(
+    samples: &[([f32; 3], [f32; 3])],
+    mut lower: [f32; 3],
+    mut upper: [f32; 3],
+) -> ([f32; 3], [f32; 3]) {
+    const NORMAL_COS_MIN: f32 = -0.85;
+    const NORMAL_COS_MAX: f32 = 0.65;
+    const FEATURE_SLACK: f32 = 0.30;
+
+    let sharp = samples.iter().enumerate().any(|(i, (_, n))| {
+        dot(*n, *n) > 0.5 && samples[..i].iter().any(|(_, m)| {
+            // Near-opposite normals alone do not support an intersection
+            // line and may describe separate sheets in a thin part.
+            dot(*m, *m) > 0.5 && (NORMAL_COS_MIN..NORMAL_COS_MAX).contains(&dot(*m, *n))
+        })
+    });
+    if sharp {
+        for i in 0..3 {
+            let margin = (upper[i] - lower[i]) * FEATURE_SLACK;
+            lower[i] -= margin;
+            upper[i] += margin;
+        }
+    }
+    (lower, upper)
 }
 
 fn solve_qef(
@@ -899,7 +930,24 @@ fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod qef_tests {
-    use super::solve_qef;
+    use super::{feature_bounds, solve_qef};
+
+    #[test]
+    fn relaxes_only_bounds_with_distinct_feature_planes() {
+        let p = [0.0; 3];
+        let lo = [0.0, 0.0, 0.0];
+        let hi = [1.0, 2.0, 1.0];
+        let x = [1.0, 0.0, 0.0];
+        assert_eq!(feature_bounds(&[(p, x), (p, x)], lo, hi), (lo, hi));
+        assert_eq!(
+            feature_bounds(&[(p, x), (p, [-1.0, 0.0, 0.0]), (p, p)], lo, hi),
+            (lo, hi)
+        );
+        let (lower, upper) = feature_bounds(&[(p, x), (p, [0.0, 1.0, 0.0])], lo, hi);
+        assert_eq!(lower, [-0.3, -0.6, -0.3]);
+        assert_eq!(upper, [1.3, 2.6, 1.3]);
+    }
+
 
     #[test]
     fn minimizes_slanted_qef_on_cell_face() {
