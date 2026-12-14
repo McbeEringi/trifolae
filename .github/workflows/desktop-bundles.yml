@@ -1,0 +1,115 @@
+name: Desktop bundles
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_TARGET_DIR: target
+
+jobs:
+  bundle:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: amd64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            extension: AppImage.tar.gz
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            extension: AppImage.tar.gz
+          - platform: windows
+            arch: amd64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: exe
+          - platform: windows
+            arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            extension: exe
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            extension: app.zip
+          - platform: macos
+            arch: amd64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            extension: app.zip
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      PACKAGE_NAME: Trifolae-${{ matrix.platform }}-${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target "$RUST_TARGET"
+        shell: bash
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libwayland-dev libxkbcommon-dev pkg-config
+
+      - name: Install cargo-bundle
+        if: runner.os != 'Windows'
+        run: cargo install cargo-bundle --version 0.12.0 --locked
+
+      - name: Build Trifolae
+        run: cargo build --release --locked --target "$RUST_TARGET"
+        shell: bash
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          build_dir="target/$RUST_TARGET/release"
+          cargo bundle --release --target "$RUST_TARGET" --format appimage \
+            --binary-path "$build_dir/trifolae"
+          mkdir -p dist
+          install -m 755 "$build_dir"/bundle/appimage/*.AppImage "dist/$PACKAGE_NAME.AppImage"
+          tar -czf "dist/$PACKAGE_NAME.AppImage.tar.gz" -C dist "$PACKAGE_NAME.AppImage"
+
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath "target/$env:RUST_TARGET/release/trifolae.exe" `
+            -Destination "dist/$env:PACKAGE_NAME.exe"
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          build_dir="target/$RUST_TARGET/release"
+          cargo bundle --release --target "$RUST_TARGET" --format osx \
+            --binary-path "$build_dir/trifolae"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$build_dir/bundle/osx/Trifolae.app" "dist/$PACKAGE_NAME.app.zip"
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
+          path: dist/${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
