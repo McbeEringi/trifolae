@@ -2,7 +2,7 @@ use std::io::{Seek, Write};
 
 use crate::scene::Scene;
 
-pub const DEFAULT_CELL_SIZE_MM: f32 = 0.3;
+pub const DEFAULT_CELL_SIZE_MM: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportFormat {
