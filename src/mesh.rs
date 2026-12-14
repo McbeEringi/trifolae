@@ -19,19 +19,23 @@ pub struct MeshExportSummary {
 pub fn export_stl_to_writer<W: Write + Seek>(
     scene: &Scene,
     cell_size_mm: f32,
+    simplify_mm: f32,
     writer: &mut W,
     progress: &mut dyn FnMut(f32),
 ) -> Result<MeshExportSummary, String> {
-    let (vertices, faces) = crate::mesh_gpu::export_stl(scene, cell_size_mm, writer, progress)?;
+    let (vertices, faces) =
+        crate::mesh_gpu::export_stl(scene, cell_size_mm, simplify_mm, writer, progress)?;
     Ok(MeshExportSummary { vertices, faces })
 }
 
 pub fn export_obj_to_writer<W: Write>(
     scene: &Scene,
     cell_size_mm: f32,
+    simplify_mm: f32,
     writer: &mut W,
     progress: &mut dyn FnMut(f32),
 ) -> Result<MeshExportSummary, String> {
-    let (vertices, faces) = crate::mesh_gpu::export_obj(scene, cell_size_mm, writer, progress)?;
+    let (vertices, faces) =
+        crate::mesh_gpu::export_obj(scene, cell_size_mm, simplify_mm, writer, progress)?;
     Ok(MeshExportSummary { vertices, faces })
 }

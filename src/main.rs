@@ -1848,6 +1848,7 @@ impl State {
                         let summary = mesh::export_stl_to_writer(
                             &scene,
                             mesh::DEFAULT_CELL_SIZE_MM,
+                            0.0,
                             &mut output,
                             &mut report_progress,
                         )?;
@@ -1860,6 +1861,7 @@ impl State {
                         let summary = mesh::export_obj_to_writer(
                             &scene,
                             mesh::DEFAULT_CELL_SIZE_MM,
+                            0.0,
                             &mut output,
                             &mut report_progress,
                         )?;
@@ -2939,6 +2941,28 @@ fn main() {
         }
         return;
     }
+    let simplify_mm = if let Some(index) = args.iter().position(|arg| arg == "--simplify") {
+        let value = args.get(index + 1).and_then(|arg| arg.parse::<f32>().ok());
+        if !args.first().is_some_and(|arg| arg == "--export")
+            || !value.is_some_and(|value| value.is_finite() && value >= 0.0)
+            || args.get(1).is_some_and(|arg| arg == "wgsl")
+        {
+            eprintln!(
+                "--simplify <mm> requires STL/OBJ export and a finite, nonnegative tolerance"
+            );
+            std::process::exit(2);
+        }
+        args.drain(index..=index + 1);
+        if args.get(1).is_some_and(|arg| arg == "wgsl")
+            || args.iter().any(|arg| arg == "--simplify")
+        {
+            eprintln!("--simplify can only be specified once for STL/OBJ export");
+            std::process::exit(2);
+        }
+        value.unwrap()
+    } else {
+        0.0
+    };
     if args.first().is_some_and(|arg| arg == "--export") {
         let format_arg = args.get(1).map(String::as_str);
         if format_arg == Some("wgsl") {
@@ -2989,14 +3013,24 @@ fn main() {
         let path = PathBuf::from(format!("scene.{extension}"));
         let result = match format {
             mesh::ExportFormat::Stl => io::create_binary_output(&path).and_then(|mut output| {
-                let summary =
-                    mesh::export_stl_to_writer(&scene, cell_size_mm, &mut output, &mut |_| {})?;
+                let summary = mesh::export_stl_to_writer(
+                    &scene,
+                    cell_size_mm,
+                    simplify_mm,
+                    &mut output,
+                    &mut |_| {},
+                )?;
                 output.finish()?;
                 Ok((summary.vertices, summary.faces))
             }),
             mesh::ExportFormat::Obj => io::create_binary_output(&path).and_then(|mut output| {
-                let summary =
-                    mesh::export_obj_to_writer(&scene, cell_size_mm, &mut output, &mut |_| {})?;
+                let summary = mesh::export_obj_to_writer(
+                    &scene,
+                    cell_size_mm,
+                    simplify_mm,
+                    &mut output,
+                    &mut |_| {},
+                )?;
                 output.finish()?;
                 Ok((summary.vertices, summary.faces))
             }),

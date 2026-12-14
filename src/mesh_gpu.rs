@@ -10,6 +10,8 @@ use wgpu::util::DeviceExt;
 
 use crate::scene::Scene;
 
+mod simplify;
+
 const BATCH_CAPACITY: usize = 65_536;
 
 struct GpuSdfCore {
@@ -355,6 +357,7 @@ struct MeshTile {
 pub(crate) fn export_stl<W: Write + Seek>(
     scene: &Scene,
     cell_size_mm: f32,
+    simplify_mm: f32,
     writer: &mut W,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(usize, usize), String> {
@@ -365,7 +368,7 @@ pub(crate) fn export_stl<W: Write + Seek>(
     writer.write_all(&0_u32.to_le_bytes()).map_err(io_error)?;
     let mut vertices = 0usize;
     let mut faces = 0usize;
-    generate_mesh(scene, cell_size_mm, progress, &mut |tile| {
+    generate_mesh(scene, cell_size_mm, simplify_mm, progress, &mut |tile| {
         vertices += tile.vertices.len();
         for face in &tile.faces {
             let triangle = face.map(|index| tile.vertices[index as usize].position);
@@ -389,13 +392,14 @@ pub(crate) fn export_stl<W: Write + Seek>(
 pub(crate) fn export_obj<W: Write>(
     scene: &Scene,
     cell_size_mm: f32,
+    simplify_mm: f32,
     writer: &mut W,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(usize, usize), String> {
     writeln!(writer, "# dual contouring mesh").map_err(io_error)?;
     let mut vertices = 0usize;
     let mut faces = 0usize;
-    generate_mesh(scene, cell_size_mm, progress, &mut |tile| {
+    generate_mesh(scene, cell_size_mm, simplify_mm, progress, &mut |tile| {
         for vertex in &tile.vertices {
             writeln!(
                 writer,
@@ -436,10 +440,14 @@ pub(crate) fn export_obj<W: Write>(
 fn generate_mesh(
     scene: &Scene,
     cell_size_mm: f32,
+    simplify_mm: f32,
     progress: &mut dyn FnMut(f32),
     emit: &mut dyn FnMut(&MeshTile) -> Result<(), String>,
 ) -> Result<(), String> {
     progress(0.0);
+    if !simplify_mm.is_finite() || simplify_mm < 0.0 {
+        return Err("simplification tolerance must be finite and nonnegative".into());
+    }
     if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
         return Err("セルサイズは正の有限値（mm）で指定してください".into());
     }
@@ -464,7 +472,14 @@ fn generate_mesh(
     let lipschitz = scene.distance_lipschitz_bound() * 1.001 + 1.0e-4;
     let scene_functions = scene.wgsl();
     let mut sdf = pollster::block_on(GpuSdfEvaluator::new(&scene_functions))?;
-    let regions = classify_regions(&mut sdf, minimum, spacing, steps, lipschitz)?;
+    let regions = classify_regions(
+        &mut sdf,
+        minimum,
+        spacing,
+        steps,
+        lipschitz,
+        simplify_mm > 0.0,
+    )?;
     if regions.is_empty() {
         return Err("等値面が見つかりませんでした".into());
     }
@@ -499,7 +514,8 @@ fn generate_mesh(
                     let Some(&region) = regions.get(index) else {
                         break;
                     };
-                    let result = build_tile(&mut evaluator, minimum, spacing, steps, region);
+                    let result =
+                        build_tile(&mut evaluator, minimum, spacing, steps, region, simplify_mm);
                     if result.is_err() {
                         cancelled.store(true, Ordering::Relaxed);
                     }
@@ -550,6 +566,7 @@ fn classify_regions(
     spacing: [f32; 3],
     steps: [usize; 3],
     lipschitz: f32,
+    keep_short_axes: bool,
 ) -> Result<Vec<GridRegion>, String> {
     let mut pending = vec![GridRegion {
         min: [0; 3],
@@ -580,8 +597,11 @@ fn classify_regions(
                 active.push(region);
                 continue;
             }
+            // For simplification, do not slice an already short axis into
+            // slabs whose entire interior would lie in the fixed seam band.
+            let split_limit = if keep_short_axes { TILE_CELLS } else { 1 };
             let split_axes = (0..3)
-                .filter(|&axis| region.max[axis] - region.min[axis] > 1)
+                .filter(|&axis| region.max[axis] - region.min[axis] > split_limit)
                 .collect::<Vec<_>>();
             for mask in 0..(1 << split_axes.len()) {
                 let mut child = region;
@@ -748,6 +768,7 @@ fn build_tile(
     spacing: [f32; 3],
     steps: [usize; 3],
     region: GridRegion,
+    simplify_mm: f32,
 ) -> Result<MeshTile, String> {
     let core_dims = std::array::from_fn::<_, 3, _>(|axis| region.max[axis] - region.min[axis]);
     let cell_dims = std::array::from_fn::<_, 3, _>(|axis| {
@@ -812,6 +833,8 @@ fn build_tile(
     let refined_roots = sdf.refine_roots(&roots)?;
     let mut vertices = Vec::new();
     let mut vertex_bounds = Vec::new();
+    let mut clusters = Vec::new();
+    let tile_origin = position(0, 0, 0);
     let min_spacing = spacing.into_iter().fold(f32::INFINITY, f32::min);
     // The root scan emits all entries for a cell together, in local edge order.
     let mut start = 0;
@@ -837,6 +860,14 @@ fn build_tile(
                 normal: [0.0; 3],
             });
             vertex_bounds.push((lower, upper));
+            if simplify_mm > 0.0 {
+                clusters.push(simplify::Cluster::new(
+                    [x, y, z],
+                    core_dims,
+                    tile_origin,
+                    samples,
+                ));
+            }
         };
         let mapping = cell_vertices[cell];
         if mapping.edge_patches == 0 {
@@ -936,6 +967,15 @@ fn build_tile(
                 }
             }
         }
+    }
+    if simplify_mm > 0.0 {
+        simplify::simplify(
+            &mut vertices,
+            &mut faces,
+            &mut clusters,
+            tile_origin,
+            simplify_mm,
+        );
     }
     compact_mesh(&mut vertices, &mut faces);
     Ok(MeshTile { vertices, faces })
