@@ -1943,10 +1943,6 @@ enum UserEvent {
     WaylandDndDrop(Vec<PathBuf>),
     #[cfg(target_os = "macos")]
     MacOpenFiles(Vec<PathBuf>),
-    #[cfg(target_os = "macos")]
-    MacExport,
-    #[cfg(target_os = "macos")]
-    MacExportAs,
 }
 
 struct App {
@@ -1965,8 +1961,6 @@ struct App {
     precision_touchpad: windows_ptp::PrecisionTouchpad,
     #[cfg(target_os = "macos")]
     _open_files_handler: platform::macos::open_files::OpenFilesHandler,
-    #[cfg(target_os = "macos")]
-    _export_menu: platform::macos::export_menu::ExportMenu,
 }
 
 impl App {
@@ -2592,24 +2586,6 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            #[cfg(target_os = "macos")]
-            UserEvent::MacExport => {
-                if let Some(state) = &mut self.state {
-                    state.export_mesh();
-                    state.redraw_requested = true;
-                    state.fps_refresh_only = false;
-                    state.window.request_redraw();
-                }
-            }
-            #[cfg(target_os = "macos")]
-            UserEvent::MacExportAs => {
-                if let Some(state) = &mut self.state {
-                    state.export_mesh_as();
-                    state.redraw_requested = true;
-                    state.fps_refresh_only = false;
-                    state.window.request_redraw();
-                }
-            }
             UserEvent::SceneDialogFinished(result) => {
                 if let Some(state) = &mut self.state {
                     state.complete_scene_dialog(result);
@@ -3066,8 +3042,6 @@ fn main() {
     #[cfg(target_os = "macos")]
     let open_files_handler =
         platform::macos::open_files::OpenFilesHandler::install(event_loop.create_proxy());
-    #[cfg(target_os = "macos")]
-    let export_menu = platform::macos::export_menu::ExportMenu::install(event_loop.create_proxy());
     let mut app = App {
         state: None,
         scene_input: Some(scene_input),
@@ -3085,8 +3059,6 @@ fn main() {
         precision_touchpad,
         #[cfg(target_os = "macos")]
         _open_files_handler: open_files_handler,
-        #[cfg(target_os = "macos")]
-        _export_menu: export_menu,
     };
     event_loop.run_app(&mut app).expect("run application");
 }
