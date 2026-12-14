@@ -341,6 +341,7 @@ struct Vertex {
 
 struct RootSegment {
     cell: usize,
+    edge: u8,
     lo: [f32; 3],
     hi: [f32; 3],
     d_lo: f32,
@@ -600,6 +601,147 @@ fn classify_regions(
     Ok(active)
 }
 
+const CORNER_OFFSETS: [[usize; 3]; 8] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+    [1, 1, 0],
+    [0, 0, 1],
+    [1, 0, 1],
+    [0, 1, 1],
+    [1, 1, 1],
+];
+const EDGE_CORNERS: [[usize; 2]; 12] = [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+    [6, 7],
+    [0, 2],
+    [1, 3],
+    [4, 6],
+    [5, 7],
+    [0, 4],
+    [1, 5],
+    [2, 6],
+    [3, 7],
+];
+
+// Opposite faces use the same in-plane axis order so adjacent cells also
+// agree when the bilinear determinant is exactly zero.
+const CELL_FACES: [([usize; 4], [usize; 4]); 6] = [
+    ([0, 1, 3, 2], [0, 5, 1, 4]),
+    ([4, 5, 7, 6], [2, 7, 3, 6]),
+    ([0, 1, 5, 4], [0, 9, 2, 8]),
+    ([2, 3, 7, 6], [1, 11, 3, 10]),
+    ([0, 2, 6, 4], [4, 10, 6, 8]),
+    ([1, 3, 7, 5], [5, 11, 7, 9]),
+];
+
+#[derive(Clone, Copy, Default)]
+struct CellVertices {
+    // One-based index, with zero reserved for inactive cells.
+    first: u32,
+    // Two bits per local edge; at most four disjoint cycles of >= 3 edges.
+    edge_patches: u32,
+}
+
+impl CellVertices {
+    fn patch(self, edge: usize) -> usize {
+        ((self.edge_patches >> (2 * edge)) & 3) as usize
+    }
+
+    fn vertex(self, edge: usize) -> Option<u32> {
+        self.first
+            .checked_sub(1)
+            .map(|id| id + self.patch(edge) as u32)
+    }
+}
+
+fn cell_edge_patches(values: [f32; 8], crossing: u16) -> u32 {
+    // With <= 5 crossings there cannot be two cycles.
+    if crossing.count_ones() < 6 {
+        return 0;
+    }
+    let mut links = [0_u16; 12];
+    let mut connect = |a: usize, b: usize| {
+        links[a] |= 1 << b;
+        links[b] |= 1 << a;
+    };
+    for (corners, edges) in CELL_FACES {
+        let mut present = [0; 4];
+        let mut count = 0;
+        for edge in edges {
+            if crossing & (1 << edge) != 0 {
+                present[count] = edge;
+                count += 1;
+            }
+        }
+        if count == 2 {
+            connect(present[0], present[1]);
+        } else if count == 4 {
+            let [a, b, c, d] = corners.map(|i| f64::from(values[i]));
+            // Asymptotic decider for the sampled bilinear face.
+            if a * c >= b * d {
+                connect(edges[0], edges[1]);
+                connect(edges[2], edges[3]);
+            } else {
+                connect(edges[0], edges[3]);
+                connect(edges[1], edges[2]);
+            }
+        }
+    }
+    let mut remaining = crossing;
+    let mut patch = 0;
+    let mut packed = 0;
+    while remaining != 0 {
+        let mut visit = remaining & remaining.wrapping_neg();
+        while visit != 0 {
+            let edge = visit.trailing_zeros() as usize;
+            let bit = 1 << edge;
+            remaining &= !bit;
+            visit = ((visit & !bit) | links[edge]) & remaining;
+            packed |= patch << (2 * edge);
+        }
+        patch += 1;
+    }
+    debug_assert!(patch <= 4);
+    packed
+}
+
+// A smooth, shallow saddle can put neighboring constrained QEF solutions
+// at exactly the same grid corner. STL then welds their positions together.
+// Preserve freedom along the normal, but keep the two tangential coordinates
+// just inside their own cell when there is no evidence of a sharp feature.
+fn inset_smooth_corner(
+    samples: &[([f32; 3], [f32; 3])],
+    position: &mut [f32; 3],
+    lower: &mut [f32; 3],
+    upper: &mut [f32; 3],
+) {
+    if !(0..3).all(|axis| position[axis] == lower[axis] || position[axis] == upper[axis]) {
+        return;
+    }
+    let normal = samples[0].1;
+    if dot(normal, normal) < 0.99 || !samples.iter().all(|&(_, n)| dot(normal, n) >= 0.98) {
+        return;
+    }
+    let dominant = (1..3).fold(0, |a, b| {
+        if normal[a].abs() >= normal[b].abs() {
+            a
+        } else {
+            b
+        }
+    });
+    for axis in 0..3 {
+        if axis != dominant {
+            let inset = (upper[axis] - lower[axis]) * 0.01;
+            lower[axis] += inset;
+            upper[axis] -= inset;
+            position[axis] = position[axis].clamp(lower[axis], upper[axis]);
+        }
+    }
+}
+
 fn build_tile(
     sdf: &mut GpuSdfEvaluator,
     origin: [f32; 3],
@@ -636,30 +778,7 @@ fn build_tile(
         .map(|value| value[0])
         .collect::<Vec<_>>();
 
-    let corner_offsets = [
-        [0, 0, 0],
-        [1, 0, 0],
-        [0, 1, 0],
-        [1, 1, 0],
-        [0, 0, 1],
-        [1, 0, 1],
-        [0, 1, 1],
-        [1, 1, 1],
-    ];
-    let edge_corners = [
-        [0, 1],
-        [2, 3],
-        [4, 5],
-        [6, 7],
-        [0, 2],
-        [1, 3],
-        [4, 6],
-        [5, 7],
-        [0, 4],
-        [1, 5],
-        [2, 6],
-        [3, 7],
-    ];
+    let mut cell_vertices = vec![CellVertices::default(); cell_count];
     let mut roots = Vec::new();
     for x in 0..cell_dims[0] {
         for y in 0..cell_dims[1] {
@@ -667,56 +786,75 @@ fn build_tile(
                 let mut values = [0.0; 8];
                 let mut points = [[0.0; 3]; 8];
                 for corner in 0..8 {
-                    let offset = corner_offsets[corner];
+                    let offset = CORNER_OFFSETS[corner];
                     points[corner] = position(x + offset[0], y + offset[1], z + offset[2]);
                     values[corner] = field[node_index(x + offset[0], y + offset[1], z + offset[2])];
                 }
                 let cell = cell_index(x, y, z);
-                for [a, b] in edge_corners {
+                let mut crossing = 0;
+                for (edge, [a, b]) in EDGE_CORNERS.into_iter().enumerate() {
                     if (values[a] <= 0.0) == (values[b] <= 0.0) {
                         continue;
                     }
+                    crossing |= 1 << edge;
                     roots.push(RootSegment {
                         cell,
+                        edge: edge as u8,
                         lo: points[a],
                         hi: points[b],
                         d_lo: values[a],
                     });
                 }
+                cell_vertices[cell].edge_patches = cell_edge_patches(values, crossing);
             }
         }
     }
     let refined_roots = sdf.refine_roots(&roots)?;
-    let mut intersections = vec![Vec::new(); cell_count];
-    for (root, (point, normal)) in roots.iter().zip(refined_roots) {
-        intersections[root.cell].push((point, normal));
-    }
-
     let mut vertices = Vec::new();
     let mut vertex_bounds = Vec::new();
-    let mut cell_vertices = vec![None; cell_count];
     let min_spacing = spacing.into_iter().fold(f32::INFINITY, f32::min);
-    for x in 0..cell_dims[0] {
-        for y in 0..cell_dims[1] {
-            for z in 0..cell_dims[2] {
-                let cell = cell_index(x, y, z);
-                if intersections[cell].is_empty() {
-                    continue;
-                }
-                let samples = &intersections[cell];
-                let (lower, upper) =
-                    feature_bounds(samples, position(x, y, z), position(x + 1, y + 1, z + 1));
-                let vertex = solve_qef(samples, lower, upper);
-                cell_vertices[cell] = Some(vertices.len() as u32);
-                vertices.push(Vertex {
-                    position: vertex,
-                    normal: [0.0; 3],
-                });
-                vertex_bounds.push((lower, upper));
+    // The root scan emits all entries for a cell together, in local edge order.
+    let mut start = 0;
+    while start < roots.len() {
+        let cell = roots[start].cell;
+        let end = start
+            + roots[start..]
+                .iter()
+                .take_while(|root| root.cell == cell)
+                .count();
+        let x = cell / (cell_dims[1] * cell_dims[2]);
+        let y = (cell / cell_dims[2]) % cell_dims[1];
+        let z = cell % cell_dims[2];
+        let lower = position(x, y, z);
+        let upper = position(x + 1, y + 1, z + 1);
+        cell_vertices[cell].first = vertices.len() as u32 + 1;
+        let mut add_vertex = |samples: &[([f32; 3], [f32; 3])]| {
+            let (mut lower, mut upper) = feature_bounds(samples, lower, upper);
+            let mut position = solve_qef(samples, lower, upper);
+            inset_smooth_corner(samples, &mut position, &mut lower, &mut upper);
+            vertices.push(Vertex {
+                position,
+                normal: [0.0; 3],
+            });
+            vertex_bounds.push((lower, upper));
+        };
+        let mapping = cell_vertices[cell];
+        if mapping.edge_patches == 0 {
+            add_vertex(&refined_roots[start..end]);
+        } else {
+            let mut samples = [[([0.0; 3], [0.0; 3]); 12]; 4];
+            let mut counts = [0; 4];
+            for (root, &sample) in roots[start..end].iter().zip(&refined_roots[start..end]) {
+                let patch = mapping.patch(usize::from(root.edge));
+                samples[patch][counts[patch]] = sample;
+                counts[patch] += 1;
+            }
+            for (samples, count) in samples.iter().zip(counts).take_while(|(_, n)| *n != 0) {
+                add_vertex(&samples[..count]);
             }
         }
+        start = end;
     }
-
     sdf.project_vertices(&mut vertices, &vertex_bounds, min_spacing * 0.5)?;
 
     let mut faces = Vec::new();
@@ -746,6 +884,12 @@ fn build_tile(
                         continue;
                     }
                     let offsets = [(-1, -1), (0, -1), (0, 0), (-1, 0)];
+                    // The two fixed coordinates use the lower axis as the low bit.
+                    let transverse = match axis {
+                        0 => [1, 2],
+                        1 => [0, 2],
+                        _ => [0, 1],
+                    };
                     let mut quad = [0_u32; 4];
                     let mut valid = true;
                     for (i, (du, dv)) in offsets.into_iter().enumerate() {
@@ -760,9 +904,12 @@ fn build_tile(
                             valid = false;
                             break;
                         }
-                        let Some(index) =
-                            cell_vertices[cell_index(adjacent[0], adjacent[1], adjacent[2])]
-                        else {
+                        let edge = axis * 4
+                            + (node[transverse[0]] - adjacent[transverse[0]])
+                            + 2 * (node[transverse[1]] - adjacent[transverse[1]]);
+                        let Some(index) = cell_vertices
+                            [cell_index(adjacent[0], adjacent[1], adjacent[2])]
+                        .vertex(edge) else {
                             valid = false;
                             break;
                         };
@@ -808,11 +955,12 @@ fn feature_bounds(
     const FEATURE_SLACK: f32 = 0.30;
 
     let sharp = samples.iter().enumerate().any(|(i, (_, n))| {
-        dot(*n, *n) > 0.5 && samples[..i].iter().any(|(_, m)| {
-            // Near-opposite normals alone do not support an intersection
-            // line and may describe separate sheets in a thin part.
-            dot(*m, *m) > 0.5 && (NORMAL_COS_MIN..NORMAL_COS_MAX).contains(&dot(*m, *n))
-        })
+        dot(*n, *n) > 0.5
+            && samples[..i].iter().any(|(_, m)| {
+                // Near-opposite normals alone do not support an intersection
+                // line and may describe separate sheets in a thin part.
+                dot(*m, *m) > 0.5 && (NORMAL_COS_MIN..NORMAL_COS_MAX).contains(&dot(*m, *n))
+            })
     });
     if sharp {
         for i in 0..3 {
@@ -824,14 +972,9 @@ fn feature_bounds(
     (lower, upper)
 }
 
-fn solve_qef(
-    samples: &[([f32; 3], [f32; 3])],
-    lower: [f32; 3],
-    upper: [f32; 3],
-) -> [f32; 3] {
-    let center = std::array::from_fn::<_, 3, _>(|i| {
-        (f64::from(lower[i]) + f64::from(upper[i])) * 0.5
-    });
+fn solve_qef(samples: &[([f32; 3], [f32; 3])], lower: [f32; 3], upper: [f32; 3]) -> [f32; 3] {
+    let center =
+        std::array::from_fn::<_, 3, _>(|i| (f64::from(lower[i]) + f64::from(upper[i])) * 0.5);
     let lo = std::array::from_fn::<_, 3, _>(|i| f64::from(lower[i]) - center[i]);
     let hi = std::array::from_fn::<_, 3, _>(|i| f64::from(upper[i]) - center[i]);
     let dot64 = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
@@ -929,8 +1072,66 @@ fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
 }
 
 #[cfg(test)]
-mod qef_tests {
-    use super::{feature_bounds, solve_qef};
+mod tests {
+    use super::{
+        CellVertices, EDGE_CORNERS, cell_edge_patches, feature_bounds, inset_smooth_corner,
+        solve_qef,
+    };
+
+    fn edge_patches(values: [f32; 8]) -> CellVertices {
+        let crossing = EDGE_CORNERS
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (i, &[a, b])| {
+                mask | (u16::from((values[a] <= 0.0) != (values[b] <= 0.0)) << i)
+            });
+        CellVertices {
+            first: 1,
+            edge_patches: cell_edge_patches(values, crossing),
+        }
+    }
+
+    #[test]
+    fn keeps_separate_patches_in_one_cell() {
+        // Two opposite negative corners, with no checkerboard face.
+        let mapping = edge_patches([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0]);
+        assert_eq!([0, 4, 8].map(|e| mapping.vertex(e)), [Some(0); 3]);
+        assert_eq!([3, 7, 11].map(|e| mapping.vertex(e)), [Some(1); 3]);
+    }
+
+    #[test]
+    fn ambiguous_face_uses_the_same_decider_on_both_sides() {
+        // Four crossings with a bilinear saddle. Use both determinant signs
+        // and an exact tie, testing the low and high Z faces of adjacent cells.
+        for (corner, separate_at_first_corner) in [(-0.5, true), (-1.0, false), (-2.0, false)] {
+            let lo = edge_patches([corner, 1.0, 1.0, corner, 1.0, 1.0, 1.0, 1.0]);
+            let hi = edge_patches([1.0, 1.0, 1.0, 1.0, corner, 1.0, 1.0, corner]);
+            assert_eq!(lo.patch(0) != lo.patch(5), separate_at_first_corner);
+            assert_eq!(hi.patch(2) != hi.patch(7), separate_at_first_corner);
+        }
+    }
+
+    #[test]
+    fn smooth_corner_inset_preserves_sharp_corners() {
+        let p = [0.0; 3];
+        let (mut position, mut lower, mut upper) = (p, p, [1.0; 3]);
+        inset_smooth_corner(
+            &[(p, [1.0, 0.0, 0.0]); 3],
+            &mut position,
+            &mut lower,
+            &mut upper,
+        );
+        assert_eq!(position, [0.0, 0.01, 0.01]);
+        let (mut position, mut lower, mut upper) = (p, p, [1.0; 3]);
+        inset_smooth_corner(
+            &[(p, [1.0, 0.0, 0.0]), (p, [0.0, 1.0, 0.0])],
+            &mut position,
+            &mut lower,
+            &mut upper,
+        );
+        assert_eq!(position, p);
+        assert_eq!(lower, p);
+    }
 
     #[test]
     fn relaxes_only_bounds_with_distinct_feature_planes() {
@@ -947,7 +1148,6 @@ mod qef_tests {
         assert_eq!(lower, [-0.3, -0.6, -0.3]);
         assert_eq!(upper, [1.3, 2.6, 1.3]);
     }
-
 
     #[test]
     fn minimizes_slanted_qef_on_cell_face() {
