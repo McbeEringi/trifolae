@@ -1,4 +1,5 @@
 use std::io::{Seek, SeekFrom, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,6 +12,7 @@ use super::{
     tile::build_tile,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_GPU_EVALUATORS: usize = 8;
 
 pub(crate) async fn export_stl<W: Write + Seek + ?Sized>(
@@ -49,6 +51,7 @@ pub(crate) async fn export_stl<W: Write + Seek + ?Sized>(
     Ok((vertices, faces))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn export_obj<W: Write + ?Sized>(
     scene: &Scene,
     cell_size_mm: f32,
@@ -146,6 +149,60 @@ async fn generate_mesh(
         return Err("等値面が見つかりませんでした".into());
     }
     progress(0.05);
+    let grid = TileGrid {
+        origin: minimum,
+        spacing,
+        steps,
+        simplify_mm,
+    };
+    build_tiles(sdf, grid, regions, progress, emit).await?;
+    progress(0.99);
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct TileGrid {
+    origin: [f32; 3],
+    spacing: [f32; 3],
+    steps: [usize; 3],
+    simplify_mm: f32,
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn build_tiles(
+    mut sdf: GpuSdfEvaluator,
+    grid: TileGrid,
+    regions: Vec<GridRegion>,
+    progress: &mut dyn FnMut(f32),
+    emit: &mut dyn FnMut(&MeshTile) -> Result<(), String>,
+) -> Result<(), String> {
+    let region_count = regions.len();
+    for (index, region) in regions.into_iter().enumerate() {
+        let tile = build_tile(
+            &mut sdf,
+            grid.origin,
+            grid.spacing,
+            grid.steps,
+            region,
+            grid.simplify_mm,
+        )
+        .await?;
+        if !tile.faces.is_empty() {
+            emit(&tile)?;
+        }
+        progress(0.05 + 0.94 * (index + 1) as f32 / region_count as f32);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn build_tiles(
+    sdf: GpuSdfEvaluator,
+    grid: TileGrid,
+    regions: Vec<GridRegion>,
+    progress: &mut dyn FnMut(f32),
+    emit: &mut dyn FnMut(&MeshTile) -> Result<(), String>,
+) -> Result<(), String> {
     let worker_count = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_GPU_EVALUATORS)
@@ -182,11 +239,11 @@ async fn generate_mesh(
                     };
                     let result = pollster::block_on(build_tile(
                         &mut evaluator,
-                        minimum,
-                        spacing,
-                        steps,
+                        grid.origin,
+                        grid.spacing,
+                        grid.steps,
                         region,
-                        simplify_mm,
+                        grid.simplify_mm,
                     ));
                     if result.is_err() {
                         worker_jobs.cancelled.store(true, Ordering::Relaxed);
@@ -232,7 +289,6 @@ async fn generate_mesh(
     if let Some(error) = first_error {
         return Err(error);
     }
-    progress(0.99);
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 import { createCameraIndicator } from "./camera-indicator.js";
 import { completionCommand, completionTab, withSdfCompletions } from "./rhai-completion.js";
 import { loadWorkspace, saveScene } from "./storage.js";
+import { setupStlExport } from "./stl-export.js";
 
 const DEFAULT_SCENE = `// Trifolae scene
 sphere(10);
@@ -97,8 +98,8 @@ function newScene(name, value) {
   return rememberScene({ id: crypto.randomUUID(), name: candidate, source: value });
 }
 
-function download(filename, contents) {
-  const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
+function download(filename, contents, type = "text/plain;charset=utf-8") {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -219,6 +220,7 @@ try {
   const wasm = await import("./wasm/trifolae_web_engine.js");
   await wasm.default();
   engine = wasm;
+  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download);
   shaderButton.disabled = false;
   viewportStarted = true;
   wasm.start_viewport(canvas, activeScene.name, text(), (event, message) => {

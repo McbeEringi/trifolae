@@ -7,7 +7,9 @@ mod simplify;
 mod tile;
 
 use evaluator::GpuSdfEvaluator;
-pub(crate) use export::{export_obj, export_stl};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use export::export_obj;
+pub(crate) use export::export_stl;
 
 const TILE_CELLS: usize = 32;
 

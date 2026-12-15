@@ -169,7 +169,18 @@ footer {
 }
 .camera-axis-tip:hover { background: #343d48; }
 .camera-axis-tip:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-#storage:empty, #status:empty { display: none; }
+#storage:empty, #status:empty, #stl-status:empty { display: none; }
+#stl-options {
+  max-width: calc(100% - 2rem);
+  border: 1px solid #505d6e;
+  border-radius: 0.4rem;
+  background: #1c222a;
+  color: inherit;
+}
+#stl-options h2 { font-size: 1rem; margin: 0; }
+#stl-options form { display: grid; gap: 0.75rem; }
+#stl-options label { display: grid; grid-template-columns: 1fr minmax(0, 7rem); align-items: center; gap: 0.75rem; }
+.dialog-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
 #status {
   flex: 1 1 12rem;
   margin: 0;

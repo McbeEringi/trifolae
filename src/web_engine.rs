@@ -14,6 +14,8 @@ mod camera;
 #[cfg(target_arch = "wasm32")]
 mod io;
 #[cfg(target_arch = "wasm32")]
+mod mesh_gpu;
+#[cfg(target_arch = "wasm32")]
 mod wgpu_layer;
 #[cfg(target_arch = "wasm32")]
 mod wgpu_util;
@@ -50,6 +52,29 @@ pub fn compile(source: &str) -> Result<CompiledScene, String> {
         shader: shader::compose(&functions, &functions)?,
         bounds: [min[0], min[1], min[2], max[0], max[1], max[2]],
     })
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn export_stl(
+    source: String,
+    cell_size_mm: f32,
+    simplify_mm: f32,
+    on_progress: js_sys::Function,
+) -> Result<Vec<u8>, String> {
+    let scene = rhai_scene::compile(&source)?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    mesh_gpu::export_stl(
+        &scene,
+        cell_size_mm,
+        simplify_mm,
+        &mut output,
+        &mut |progress| {
+            let _ = on_progress.call1(&JsValue::UNDEFINED, &progress.into());
+        },
+    )
+    .await?;
+    Ok(output.into_inner())
 }
 
 #[cfg(test)]

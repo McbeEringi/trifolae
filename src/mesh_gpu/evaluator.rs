@@ -82,6 +82,8 @@ impl GpuSdfEvaluator {
             .map_err(|error| format!("GPUデバイスを作成できません: {error}"))?;
 
         let source = crate::shader::mesh_evaluator(scene_functions)?;
+        #[cfg(target_arch = "wasm32")]
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh SDF evaluator"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -116,6 +118,10 @@ impl GpuSdfEvaluator {
             compilation_options: Default::default(),
             cache: None,
         });
+        #[cfg(target_arch = "wasm32")]
+        if let Some(error) = validation.pop().await {
+            return Err(format!("メッシュ評価用シェーダーを作成できません: {error}"));
+        }
 
         #[cfg(not(target_arch = "wasm32"))]
         let poll_requests = start_polling(device.clone())?;
@@ -185,6 +191,7 @@ impl GpuSdfEvaluator {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn new_slot(&self) -> Self {
         Self::with_core(self.core.clone())
     }
