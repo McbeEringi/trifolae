@@ -131,8 +131,13 @@ impl State {
                 progress.store(thousandths, Ordering::Relaxed);
             };
             let result = io::write_output(&path, |output| {
-                mesh::export_to_writer(&scene, options, output, &mut report_progress)
-                    .map(|summary| (summary.vertices, summary.faces))
+                pollster::block_on(mesh::export_to_writer(
+                    &scene,
+                    options,
+                    output,
+                    &mut report_progress,
+                ))
+                .map(|summary| (summary.vertices, summary.faces))
             });
             if result.is_ok() {
                 progress.store(1000, Ordering::Relaxed);

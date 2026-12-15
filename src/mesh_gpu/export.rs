@@ -1,6 +1,8 @@
 use std::io::{Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use crate::scene::Scene;
 
@@ -11,7 +13,7 @@ use super::{
 
 const MAX_GPU_EVALUATORS: usize = 8;
 
-pub(crate) fn export_stl<W: Write + Seek + ?Sized>(
+pub(crate) async fn export_stl<W: Write + Seek + ?Sized>(
     scene: &Scene,
     cell_size_mm: f32,
     simplify_mm: f32,
@@ -33,7 +35,8 @@ pub(crate) fn export_stl<W: Write + Seek + ?Sized>(
             faces += 1;
         }
         Ok(())
-    })?;
+    })
+    .await?;
     if faces == 0 {
         return Err("等値面が見つかりませんでした".into());
     }
@@ -46,7 +49,7 @@ pub(crate) fn export_stl<W: Write + Seek + ?Sized>(
     Ok((vertices, faces))
 }
 
-pub(crate) fn export_obj<W: Write + ?Sized>(
+pub(crate) async fn export_obj<W: Write + ?Sized>(
     scene: &Scene,
     cell_size_mm: f32,
     simplify_mm: f32,
@@ -86,7 +89,8 @@ pub(crate) fn export_obj<W: Write + ?Sized>(
         vertices += tile.vertices.len();
         faces += tile.faces.len();
         Ok(())
-    })?;
+    })
+    .await?;
     if faces == 0 {
         return Err("等値面が見つかりませんでした".into());
     }
@@ -94,7 +98,7 @@ pub(crate) fn export_obj<W: Write + ?Sized>(
     Ok((vertices, faces))
 }
 
-fn generate_mesh(
+async fn generate_mesh(
     scene: &Scene,
     cell_size_mm: f32,
     simplify_mm: f32,
@@ -128,7 +132,7 @@ fn generate_mesh(
         std::array::from_fn::<_, 3, _>(|axis| (maximum[axis] - minimum[axis]) / steps[axis] as f32);
     let lipschitz = scene.distance_lipschitz_bound() * 1.001 + 1.0e-4;
     let scene_functions = scene.wgsl();
-    let mut sdf = pollster::block_on(GpuSdfEvaluator::new(&scene_functions))?;
+    let mut sdf = GpuSdfEvaluator::new(&scene_functions).await?;
     let regions = classify_regions(
         &mut sdf,
         minimum,
@@ -136,7 +140,8 @@ fn generate_mesh(
         steps,
         lipschitz,
         simplify_mm > 0.0,
-    )?;
+    )
+    .await?;
     if regions.is_empty() {
         return Err("等値面が見つかりませんでした".into());
     }
@@ -150,66 +155,80 @@ fn generate_mesh(
     while evaluators.len() < worker_count {
         evaluators.push(evaluators[0].new_slot());
     }
-    let next_region = AtomicUsize::new(0);
-    let cancelled = AtomicBool::new(false);
-    let (sender, receiver) = mpsc::sync_channel::<Result<MeshTile, String>>(worker_count * 2);
-    let mut completed = 0usize;
+    struct TileJobs {
+        regions: Vec<GridRegion>,
+        next_region: AtomicUsize,
+        cancelled: AtomicBool,
+    }
+    let region_count = regions.len();
+    let jobs = Arc::new(TileJobs {
+        regions,
+        next_region: AtomicUsize::new(0),
+        cancelled: AtomicBool::new(false),
+    });
+    let (sender, receiver) = async_channel::bounded(worker_count * 2);
+    let mut handles = Vec::with_capacity(worker_count);
     let mut first_error = None;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for mut evaluator in evaluators {
-            let sender = sender.clone();
-            let regions = &regions;
-            let next_region = &next_region;
-            let cancelled = &cancelled;
-            handles.push(scope.spawn(move || {
-                loop {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let index = next_region.fetch_add(1, Ordering::Relaxed);
-                    let Some(&region) = regions.get(index) else {
+    for mut evaluator in evaluators {
+        let worker_sender = sender.clone();
+        let worker_jobs = jobs.clone();
+        let worker = std::thread::Builder::new()
+            .name("mesh-tile".into())
+            .spawn(move || {
+                while !worker_jobs.cancelled.load(Ordering::Relaxed) && !worker_sender.is_closed() {
+                    let index = worker_jobs.next_region.fetch_add(1, Ordering::Relaxed);
+                    let Some(&region) = worker_jobs.regions.get(index) else {
                         break;
                     };
-                    let result =
-                        build_tile(&mut evaluator, minimum, spacing, steps, region, simplify_mm);
+                    let result = pollster::block_on(build_tile(
+                        &mut evaluator,
+                        minimum,
+                        spacing,
+                        steps,
+                        region,
+                        simplify_mm,
+                    ));
                     if result.is_err() {
-                        cancelled.store(true, Ordering::Relaxed);
+                        worker_jobs.cancelled.store(true, Ordering::Relaxed);
                     }
-                    if sender.send(result).is_err() {
+                    if worker_sender.send_blocking(result).is_err() {
                         break;
                     }
                 }
-            }));
-        }
-        drop(sender);
-        while let Ok(result) = receiver.recv() {
-            match result {
-                Ok(tile) if first_error.is_none() => {
-                    if !tile.faces.is_empty()
-                        && let Err(error) = emit(&tile)
-                    {
-                        first_error = Some(error);
-                        cancelled.store(true, Ordering::Relaxed);
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                    cancelled.store(true, Ordering::Relaxed);
-                }
-            }
-            completed += 1;
-            progress(0.05 + 0.94 * completed as f32 / regions.len() as f32);
-        }
-        for handle in handles {
-            if handle.join().is_err() && first_error.is_none() {
-                first_error = Some("GPUメッシュ生成ワーカーが異常終了しました".into());
+            });
+        match worker {
+            Ok(worker) => handles.push(worker),
+            Err(error) => {
+                jobs.cancelled.store(true, Ordering::Relaxed);
+                first_error = Some(format!("メッシュ生成ワーカーを起動できません: {error}"));
+                break;
             }
         }
-    });
+    }
+    drop(sender);
+    let mut completed = 0usize;
+    while let Ok(result) = receiver.recv().await {
+        match result {
+            Ok(tile) if first_error.is_none() => {
+                if !tile.faces.is_empty()
+                    && let Err(error) = emit(&tile)
+                {
+                    first_error = Some(error);
+                    jobs.cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+            Ok(_) => {}
+            Err(error) if first_error.is_none() => first_error = Some(error),
+            Err(_) => {}
+        }
+        completed += 1;
+        progress(0.05 + 0.94 * completed as f32 / region_count as f32);
+    }
+    for handle in handles {
+        if handle.join().is_err() && first_error.is_none() {
+            first_error = Some("GPUメッシュ生成ワーカーが異常終了しました".into());
+        }
+    }
     if let Some(error) = first_error {
         return Err(error);
     }
@@ -217,7 +236,7 @@ fn generate_mesh(
     Ok(())
 }
 
-fn classify_regions(
+async fn classify_regions(
     sdf: &mut GpuSdfEvaluator,
     origin: [f32; 3],
     spacing: [f32; 3],
@@ -240,7 +259,7 @@ fn classify_regions(
                 })
             })
             .collect::<Vec<_>>();
-        let values = sdf.evaluate(&centers, false)?;
+        let values = sdf.evaluate(&centers, false).await?;
         let mut next = Vec::new();
         for (region, value) in pending.into_iter().zip(values) {
             let half_extent = std::array::from_fn::<_, 3, _>(|axis| {
@@ -278,7 +297,10 @@ fn classify_regions(
     Ok(active)
 }
 
-fn write_stl_triangle<W: Write + ?Sized>(writer: &mut W, triangle: [[f32; 3]; 3]) -> Result<(), String> {
+fn write_stl_triangle<W: Write + ?Sized>(
+    writer: &mut W,
+    triangle: [[f32; 3]; 3],
+) -> Result<(), String> {
     let normal = normalize(cross(
         sub(triangle[1], triangle[0]),
         sub(triangle[2], triangle[0]),

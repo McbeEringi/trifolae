@@ -184,7 +184,7 @@ pub(crate) fn run() {
             simplify_mm,
         };
         let result = io::write_output(&path, |output| {
-            mesh::export_to_writer(&scene, options, output, &mut |_| {})
+            pollster::block_on(mesh::export_to_writer(&scene, options, output, &mut |_| {}))
         });
         match result {
             Ok(summary) => println!(

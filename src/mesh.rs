@@ -49,7 +49,7 @@ pub struct MeshExportSummary {
     pub faces: usize,
 }
 
-pub fn export_to_writer<W: Write + Seek + ?Sized>(
+pub async fn export_to_writer<W: Write + Seek + ?Sized>(
     scene: &Scene,
     options: ExportOptions,
     writer: &mut W,
@@ -62,10 +62,10 @@ pub fn export_to_writer<W: Write + Seek + ?Sized>(
     } = options;
     let (vertices, faces) = match format {
         ExportFormat::Stl => {
-            crate::mesh_gpu::export_stl(scene, cell_size_mm, simplify_mm, writer, progress)
+            crate::mesh_gpu::export_stl(scene, cell_size_mm, simplify_mm, writer, progress).await
         }
         ExportFormat::Obj => {
-            crate::mesh_gpu::export_obj(scene, cell_size_mm, simplify_mm, writer, progress)
+            crate::mesh_gpu::export_obj(scene, cell_size_mm, simplify_mm, writer, progress).await
         }
     }?;
     Ok(MeshExportSummary { vertices, faces })

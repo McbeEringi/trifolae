@@ -116,7 +116,7 @@ fn cell_edge_patches(values: [f32; 8], crossing: u16) -> u32 {
 // Preserve freedom along the normal, but keep the two tangential coordinates
 // just inside their own cell when there is no evidence of a sharp feature.
 
-pub(super) fn build_tile(
+pub(super) async fn build_tile(
     sdf: &mut GpuSdfEvaluator,
     origin: [f32; 3],
     spacing: [f32; 3],
@@ -148,7 +148,8 @@ pub(super) fn build_tile(
         })
         .collect::<Vec<_>>();
     let field = sdf
-        .evaluate(&node_points, false)?
+        .evaluate(&node_points, false)
+        .await?
         .into_iter()
         .map(|value| value[0])
         .collect::<Vec<_>>();
@@ -184,7 +185,7 @@ pub(super) fn build_tile(
             }
         }
     }
-    let refined_roots = sdf.refine_roots(&roots)?;
+    let refined_roots = sdf.refine_roots(&roots).await?;
     let mut vertices = Vec::new();
     let mut vertex_bounds = Vec::new();
     let mut clusters = Vec::new();
@@ -240,7 +241,8 @@ pub(super) fn build_tile(
         }
         start = end;
     }
-    sdf.project_vertices(&mut vertices, &vertex_bounds, min_spacing * 0.5)?;
+    sdf.project_vertices(&mut vertices, &vertex_bounds, min_spacing * 0.5)
+        .await?;
 
     let mut faces = Vec::new();
     for x in 0..core_dims[0] {

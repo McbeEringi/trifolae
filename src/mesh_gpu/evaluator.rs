@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 
 use wgpu::util::DeviceExt;
@@ -14,6 +15,38 @@ struct GpuSdfCore {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    #[cfg(not(target_arch = "wasm32"))]
+    poll_requests: mpsc::Sender<PollRequest>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PollRequest {
+    submission: wgpu::SubmissionIndex,
+    completion: async_channel::Sender<Result<(), String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_polling(device: wgpu::Device) -> Result<mpsc::Sender<PollRequest>, String> {
+    let (sender, receiver) = mpsc::channel::<PollRequest>();
+    // The native backend needs a thread to drive mapping callbacks. All slots
+    // share the poller, and dropping the evaluator closes the request channel.
+    std::thread::Builder::new()
+        .name("mesh-gpu-poll".into())
+        .spawn(move || {
+            while let Ok(request) = receiver.recv() {
+                let result = device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(request.submission),
+                    timeout: None,
+                });
+                if let Err(error) = result {
+                    let _ = request
+                        .completion
+                        .try_send(Err(format!("GPU SDF評価の完了待ちに失敗しました: {error}")));
+                }
+            }
+        })
+        .map_err(|error| format!("GPU完了待ちスレッドを起動できません: {error}"))?;
+    Ok(sender)
 }
 
 pub(super) struct GpuSdfEvaluator {
@@ -23,6 +56,14 @@ pub(super) struct GpuSdfEvaluator {
     value_buffer: wgpu::Buffer,
     readback_buffer: wgpu::Buffer,
     params_buffer: wgpu::Buffer,
+}
+
+struct ReadbackMapping<'a>(&'a wgpu::Buffer);
+
+impl Drop for ReadbackMapping<'_> {
+    fn drop(&mut self) {
+        self.0.unmap();
+    }
 }
 
 impl GpuSdfEvaluator {
@@ -76,11 +117,15 @@ impl GpuSdfEvaluator {
             cache: None,
         });
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let poll_requests = start_polling(device.clone())?;
         Ok(Self::with_core(std::sync::Arc::new(GpuSdfCore {
             device,
             queue,
             pipeline,
             bind_group_layout,
+            #[cfg(not(target_arch = "wasm32"))]
+            poll_requests,
         })))
     }
 
@@ -144,7 +189,7 @@ impl GpuSdfEvaluator {
         Self::with_core(self.core.clone())
     }
 
-    pub(super) fn evaluate(
+    pub(super) async fn evaluate(
         &mut self,
         points: &[[f32; 3]],
         gradients: bool,
@@ -158,7 +203,9 @@ impl GpuSdfEvaluator {
             for point in batch {
                 append_vec4(&mut packed, [point[0], point[1], point[2], 0.0]);
             }
-            let values = self.run_batch(&packed, batch.len(), u32::from(gradients), 0, 0.0, 1)?;
+            let values = self
+                .run_batch(&packed, batch.len(), u32::from(gradients), 0, 0.0, 1)
+                .await?;
             for value in values.chunks_exact(16) {
                 output.push(decode_vec4(value));
             }
@@ -166,7 +213,7 @@ impl GpuSdfEvaluator {
         Ok(output)
     }
 
-    pub(super) fn refine_roots(
+    pub(super) async fn refine_roots(
         &mut self,
         roots: &[RootSegment],
     ) -> Result<Vec<([f32; 3], [f32; 3])>, String> {
@@ -178,14 +225,16 @@ impl GpuSdfEvaluator {
                 append_vec4(&mut packed, [root.lo[0], root.lo[1], root.lo[2], root.d_lo]);
                 append_vec4(&mut packed, [root.hi[0], root.hi[1], root.hi[2], 0.0]);
             }
-            let values = self.run_batch(
-                &packed,
-                batch.len(),
-                2,
-                ROOT_REFINEMENT_STEPS as u32,
-                0.0,
-                2,
-            )?;
+            let values = self
+                .run_batch(
+                    &packed,
+                    batch.len(),
+                    2,
+                    ROOT_REFINEMENT_STEPS as u32,
+                    0.0,
+                    2,
+                )
+                .await?;
             for value in values.chunks_exact(32) {
                 let position = decode_vec4(&value[..16]);
                 let normal = decode_vec4(&value[16..32]);
@@ -198,7 +247,7 @@ impl GpuSdfEvaluator {
         Ok(output)
     }
 
-    pub(super) fn project_vertices(
+    pub(super) async fn project_vertices(
         &mut self,
         vertices: &mut [Vertex],
         bounds: &[([f32; 3], [f32; 3])],
@@ -224,14 +273,16 @@ impl GpuSdfEvaluator {
                 append_vec4(&mut packed, [lower[0], lower[1], lower[2], 0.0]);
                 append_vec4(&mut packed, [upper[0], upper[1], upper[2], 0.0]);
             }
-            let values = self.run_batch(
-                &packed,
-                vertex_batch.len(),
-                3,
-                SURFACE_PROJECTION_STEPS as u32,
-                step_limit,
-                2,
-            )?;
+            let values = self
+                .run_batch(
+                    &packed,
+                    vertex_batch.len(),
+                    3,
+                    SURFACE_PROJECTION_STEPS as u32,
+                    step_limit,
+                    2,
+                )
+                .await?;
             for (vertex, value) in vertices[start..end].iter_mut().zip(values.chunks_exact(32)) {
                 let position = decode_vec4(&value[..16]);
                 let normal = decode_vec4(&value[16..32]);
@@ -242,7 +293,7 @@ impl GpuSdfEvaluator {
         Ok(())
     }
 
-    fn run_batch(
+    async fn run_batch(
         &mut self,
         packed_input: &[u8],
         count: usize,
@@ -296,29 +347,37 @@ impl GpuSdfEvaluator {
             0,
             output_size as u64,
         );
-        self.core.queue.submit([encoder.finish()]);
+        let submission = self.core.queue.submit([encoder.finish()]);
 
         let slice = self.readback_buffer.slice(..output_size as u64);
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = async_channel::bounded(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        let completion = sender.clone();
         slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
+            let _ = sender.try_send(
+                result.map_err(|error| format!("GPU SDF評価結果をマップできません: {error}")),
+            );
         });
+        let _mapping = ReadbackMapping(&self.readback_buffer);
+        #[cfg(not(target_arch = "wasm32"))]
         self.core
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| format!("GPU SDF評価の完了待ちに失敗しました: {error}"))?;
+            .poll_requests
+            .send(PollRequest {
+                submission,
+                completion,
+            })
+            .map_err(|_| "GPU完了待ちスレッドは終了しました".to_owned())?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = submission;
         receiver
             .recv()
-            .map_err(|error| format!("GPU SDF評価を読み戻せません: {error}"))?
-            .map_err(|error| format!("GPU SDF評価結果をマップできません: {error}"))?;
+            .await
+            .map_err(|error| format!("GPU SDF評価を読み戻せません: {error}"))??;
 
         let mapped = slice
             .get_mapped_range()
             .map_err(|error| format!("GPU SDF評価結果を取得できません: {error}"))?;
-        let output = mapped.to_vec();
-        drop(mapped);
-        self.readback_buffer.unmap();
-        Ok(output)
+        Ok(mapped.to_vec())
     }
 }
 

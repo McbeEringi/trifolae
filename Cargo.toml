@@ -24,6 +24,7 @@ info_plist_exts = ["packaging/macos-rhai.plist"]
 
 [dependencies]
 ab_glyph = "0.2"
+async-channel = "2.5"
 egui = "0.38"
 egui-wgpu = "0.38"
 egui-winit = "0.38"
