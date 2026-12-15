@@ -57,11 +57,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev libwayland-dev libxkbcommon-dev pkg-config
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev pkg-config
 
-      - name: Install cargo-bundle
+      - name: Download cargo-bundle binary
         if: runner.os != 'Windows'
-        run: cargo install cargo-bundle --version 0.12.0 --locked
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew_bin=brew
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+          fi
+          unset HOMEBREW_BOTTLE_SOURCE_FALLBACK
+          "$brew_bin" install --force-bottle cargo-bundle
+          bundle_bin="$("$brew_bin" --prefix cargo-bundle)/bin/cargo-bundle"
+          "$bundle_bin" --version
+          printf 'CARGO_BUNDLE_BIN=%s\n' "$bundle_bin" >> "$GITHUB_ENV"
 
       - name: Build Trifolae
         run: cargo build --release --locked --target "$RUST_TARGET"
@@ -72,7 +84,7 @@ jobs:
         shell: bash
         run: |
           build_dir="target/$RUST_TARGET/release"
-          cargo bundle --release --target "$RUST_TARGET" --format appimage \
+          "$CARGO_BUNDLE_BIN" bundle --release --target "$RUST_TARGET" --format appimage \
             --binary-path "$build_dir/trifolae"
           mkdir -p dist
           install -m 755 "$build_dir"/bundle/appimage/*.AppImage "dist/$PACKAGE_NAME.AppImage"
@@ -91,7 +103,7 @@ jobs:
         shell: bash
         run: |
           build_dir="target/$RUST_TARGET/release"
-          cargo bundle --release --target "$RUST_TARGET" --format osx \
+          "$CARGO_BUNDLE_BIN" bundle --release --target "$RUST_TARGET" --format osx \
             --binary-path "$build_dir/trifolae"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent \
