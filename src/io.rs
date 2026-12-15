@@ -7,12 +7,12 @@ use std::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 static OUTPUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub struct BinaryOutput {
+struct BinaryOutput {
     writer: Option<BufWriter<std::fs::File>>,
     target_path: PathBuf,
     temp_path: PathBuf,
@@ -20,7 +20,7 @@ pub struct BinaryOutput {
 }
 
 impl BinaryOutput {
-    pub fn finish(mut self) -> Result<(), String> {
+    fn finish(mut self) -> Result<(), String> {
         let mut writer = self.writer.take().expect("binary output writer exists");
         writer
             .flush()
@@ -74,12 +74,13 @@ impl Seek for BinaryOutput {
 impl Drop for BinaryOutput {
     fn drop(&mut self) {
         if !self.committed {
+            drop(self.writer.take());
             let _ = fs::remove_file(&self.temp_path);
         }
     }
 }
 
-pub fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
+fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
     let directory = path
         .parent()
         .filter(|value| !value.as_os_str().is_empty())
@@ -117,149 +118,190 @@ pub fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
     Err(format!("{}の一時出力先を作成できません", path.display()))
 }
 
+pub trait OutputWriter: Write + Seek {}
+
+impl<W: Write + Seek> OutputWriter for W {}
+
+/// Publish a complete file only after the serializer succeeds.
+pub fn write_output<T>(
+    path: &Path,
+    write: impl FnOnce(&mut dyn OutputWriter) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut output = create_binary_output(path)?;
+    let result = write(&mut output)?;
+    output.finish()?;
+    Ok(result)
+}
+
 const DEFAULT_SCENE: &str = "// Trifolae scene\nsphere(10);\n";
+const SCENE_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+pub struct SceneSource {
+    pub name: String,
+    pub text: String,
+}
 
 pub struct SceneInput {
-    path: Option<PathBuf>,
-    stamp: Option<(SystemTime, u64)>,
-    source: String,
+    source: SceneSource,
+    file: Option<WatchedFile>,
+}
+
+struct WatchedFile {
+    path: PathBuf,
+    stamp: (SystemTime, u64),
+    next_poll_at: Instant,
 }
 
 impl SceneInput {
-    pub fn initial_source(&self) -> &str {
+    pub fn source(&self) -> &SceneSource {
         &self.source
     }
 
-    pub fn display_name(&self) -> String {
-        self.path
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "無題.rhai".to_string())
+    pub fn has_document(&self) -> bool {
+        self.file.is_some()
     }
 
-    pub fn has_path(&self) -> bool {
-        self.path.is_some()
+    pub fn next_poll_at(&self) -> Option<Instant> {
+        self.file.as_ref().map(|file| file.next_poll_at)
     }
 
-    pub fn poll_update(&mut self) -> Result<Option<String>, String> {
-        let Some(path) = &self.path else {
+    pub fn poll_update(&mut self) -> Result<Option<&SceneSource>, String> {
+        let Some(file) = &mut self.file else {
             return Ok(None);
         };
-        let metadata = fs::metadata(path)
-            .map_err(|error| format!("{}の状態を確認できません: {error}", path.display()))?;
-        let stamp = (
-            metadata.modified().map_err(|error| {
-                format!("{}の更新時刻を確認できません: {error}", path.display())
-            })?,
-            metadata.len(),
-        );
-        if self.stamp == Some(stamp) {
+        let now = Instant::now();
+        if now < file.next_poll_at {
+            return Ok(None);
+        }
+        file.next_poll_at = now + SCENE_POLL_INTERVAL;
+
+        let stamp = scene_file_stamp(&file.path)?;
+        if file.stamp == stamp {
             return Ok(None);
         }
 
-        let source = fs::read_to_string(path)
-            .map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))?;
-        self.stamp = Some(stamp);
-        if source == self.source {
+        let text = read_text(&file.path)?;
+        file.stamp = stamp;
+        if text == self.source.text {
             return Ok(None);
         }
-        self.source = source.clone();
-        Ok(Some(source))
+        self.source.text = text;
+        Ok(Some(&self.source))
     }
 }
 
-pub fn open_scene(path: Option<PathBuf>) -> Result<SceneInput, String> {
-    let Some(path) = path else {
-        return Ok(SceneInput {
-            path: None,
-            stamp: None,
-            source: DEFAULT_SCENE.to_string(),
-        });
-    };
-    load_scene_input(path)
+pub fn default_scene() -> SceneInput {
+    SceneInput {
+        file: None,
+        source: SceneSource {
+            name: "無題.rhai".to_owned(),
+            text: DEFAULT_SCENE.to_owned(),
+        },
+    }
 }
 
-fn load_scene_input(path: PathBuf) -> Result<SceneInput, String> {
-    let metadata = fs::metadata(&path)
-        .map_err(|error| format!("{}を監視できません: {error}", path.display()))?;
+pub fn is_rhai_scene_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("rhai"))
+}
+
+pub fn open_scene(path: PathBuf) -> Result<SceneInput, String> {
+    let stamp = scene_file_stamp(&path)?;
+    let text = read_text(&path)?;
+    Ok(SceneInput {
+        source: SceneSource {
+            name: path.display().to_string(),
+            text,
+        },
+        file: Some(WatchedFile {
+            path,
+            stamp,
+            next_poll_at: Instant::now() + SCENE_POLL_INTERVAL,
+        }),
+    })
+}
+
+fn scene_file_stamp(path: &Path) -> Result<(SystemTime, u64), String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("{}の状態を確認できません: {error}", path.display()))?;
     if !metadata.is_file() {
         return Err(format!("{}はファイルではありません", path.display()));
     }
-    let source = fs::read_to_string(&path)
-        .map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))?;
     let modified = metadata
         .modified()
         .map_err(|error| format!("{}の更新時刻を確認できません: {error}", path.display()))?;
-    Ok(SceneInput {
-        path: Some(path),
-        stamp: Some((modified, metadata.len())),
-        source,
-    })
+    Ok((modified, metadata.len()))
 }
 
 pub fn default_scene_source() -> &'static str {
     DEFAULT_SCENE
 }
 
-pub fn choose_scene_file()
--> impl Future<Output = Result<Option<SceneInput>, String>> + Send + 'static {
+pub fn choose_scene_file(
+    complete: impl FnOnce(Result<Option<SceneInput>, String>) + Send + 'static,
+) {
     let dialog = rfd::AsyncFileDialog::new()
         .set_title("シーンファイルを開く")
         .add_filter("Rhai script", &["rhai"]);
-    async move {
-        let Some(file) = dialog.pick_file().await else {
-            return Ok(None);
-        };
-        load_scene_input(file.path().to_path_buf()).map(Some)
-    }
+    run_dialog(
+        async move {
+            let Some(file) = dialog.pick_file().await else {
+                return Ok(None);
+            };
+            open_scene(file.path().to_path_buf()).map(Some)
+        },
+        complete,
+    );
 }
 
 pub fn create_scene_file(
     input: &SceneInput,
-) -> impl Future<Output = Result<Option<SceneInput>, String>> + Send + 'static {
+    complete: impl FnOnce(Result<Option<SceneInput>, String>) + Send + 'static,
+) {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title("新規シーンを保存")
         .set_file_name("scene.rhai")
         .add_filter("Rhai script", &["rhai"]);
-    let source = input.initial_source().to_owned();
+    let source = input.source.text.clone();
     if let Some(directory) = input
-        .path
+        .file
         .as_ref()
-        .and_then(|path| path.parent())
+        .and_then(|file| file.path.parent())
         .filter(|directory| !directory.as_os_str().is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
     {
         dialog = dialog.set_directory(directory);
     }
-    async move {
-        let Some(file_handle) = dialog.save_file().await else {
-            return Ok(None);
-        };
-        let mut path = file_handle.path().to_path_buf();
-        if path.extension().is_none_or(|extension| extension != "rhai") {
-            path.set_extension("rhai");
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| format!("{}を新規作成できません: {error}", path.display()))?;
-        file.write_all(source.as_bytes())
-            .map_err(|error| format!("{}へ初期内容を書き込めません: {error}", path.display()))?;
-        load_scene_input(path).map(Some)
-    }
+    run_dialog(
+        async move {
+            let Some(file_handle) = dialog.save_file().await else {
+                return Ok(None);
+            };
+            let mut path = file_handle.path().to_path_buf();
+            if path.extension().is_none_or(|extension| extension != "rhai") {
+                path.set_extension("rhai");
+            }
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|error| format!("{}を新規作成できません: {error}", path.display()))?;
+            file.write_all(source.as_bytes()).map_err(|error| {
+                format!("{}へ初期内容を書き込めません: {error}", path.display())
+            })?;
+            open_scene(path).map(Some)
+        },
+        complete,
+    );
 }
 
-pub fn read_text(path: &std::path::Path) -> Result<String, String> {
+pub fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))
 }
 
-pub fn read_binary(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))
-}
-
-pub fn save_binary(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+pub fn save_binary(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("{}の保存に失敗: {error}", path.display()))
 }
 
@@ -313,9 +355,9 @@ pub fn copy_image_to_clipboard(rgba: &[u8], width: u32, height: u32) -> Result<(
 
 pub fn default_export_path(input: &SceneInput, extension: &str) -> PathBuf {
     let stem = input
-        .path
-        .as_deref()
-        .and_then(Path::file_stem)
+        .file
+        .as_ref()
+        .and_then(|file| file.path.file_stem())
         .unwrap_or("scene".as_ref());
     let mut name = stem.to_os_string();
     name.push(".");
@@ -328,9 +370,9 @@ pub fn resolve_export_path(input: &SceneInput, path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     let scene_dir = input
-        .path
-        .as_deref()
-        .and_then(Path::parent)
+        .file
+        .as_ref()
+        .and_then(|file| file.path.parent())
         .unwrap_or(Path::new(""));
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -350,7 +392,8 @@ pub fn export_destination_exists(path: &Path) -> Result<bool, String> {
 pub fn choose_export_file(
     suggested: &Path,
     extension: &str,
-) -> impl Future<Output = Option<PathBuf>> + Send + 'static {
+    complete: impl FnOnce(Option<PathBuf>) + Send + 'static,
+) {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title("エクスポート先を選択")
         .add_filter(
@@ -363,17 +406,42 @@ pub fn choose_export_file(
     if let Some(directory) = suggested.parent() {
         dialog = dialog.set_directory(directory);
     }
-    async move {
-        dialog
-            .save_file()
-            .await
-            .map(|file| file.path().to_path_buf())
-    }
+    run_dialog(
+        async move {
+            dialog
+                .save_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        },
+        complete,
+    );
 }
 
-pub fn system_japanese_fonts() -> Vec<(PathBuf, u32)> {
+fn run_dialog<T: 'static>(
+    dialog: impl Future<Output = T> + Send + 'static,
+    complete: impl FnOnce(T) + Send + 'static,
+) {
+    std::thread::spawn(move || complete(pollster::block_on(dialog)));
+}
+
+pub struct FontSource {
+    pub name: String,
+    pub index: u32,
+    pub bytes: Vec<u8>,
+}
+
+pub fn system_japanese_fonts() -> impl Iterator<Item = FontSource> {
     static FONTS: OnceLock<Vec<(PathBuf, u32)>> = OnceLock::new();
-    FONTS.get_or_init(resolve_japanese_fonts).clone()
+    FONTS
+        .get_or_init(resolve_japanese_fonts)
+        .iter()
+        .filter_map(|(path, index)| {
+            Some(FontSource {
+                name: path.display().to_string(),
+                index: *index,
+                bytes: fs::read(path).ok()?,
+            })
+        })
 }
 
 fn resolve_japanese_fonts() -> Vec<(PathBuf, u32)> {
@@ -411,4 +479,89 @@ fn resolve_japanese_fonts() -> Vec<(PathBuf, u32)> {
         }
     }
     fonts
+}
+
+struct EditorConfig {
+    executable: String,
+    args: Vec<String>,
+}
+
+fn editor_config_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let base = None::<PathBuf>;
+
+    base.map(|directory| directory.join("trifolae").join("editor.toml"))
+}
+
+fn read_editor_config() -> Result<Option<EditorConfig>, String> {
+    let Some(path) = editor_config_path() else {
+        return Ok(None);
+    };
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}を読み込めません: {error}", path.display())),
+    };
+    let value: toml::Value = text
+        .parse()
+        .map_err(|error| format!("{}の形式が不正です: {error}", path.display()))?;
+    let executable = value
+        .get("executable")
+        .and_then(toml::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("{}にexecutable文字列が必要です", path.display()))?
+        .to_owned();
+    let args = match value.get("args") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| format!("{}のargsは文字列配列で指定してください", path.display()))?
+            .iter()
+            .map(|argument| {
+                argument
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("{}のargsには文字列のみ指定できます", path.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(Some(EditorConfig { executable, args }))
+}
+
+pub fn open_external_editor(path: &Path) -> Result<Option<String>, String> {
+    let Some(config) = read_editor_config()? else {
+        return Ok(None);
+    };
+    let scene_path = path.to_string_lossy();
+    let has_file_placeholder = config
+        .args
+        .iter()
+        .any(|argument| argument.contains("{file}"));
+    let mut command = std::process::Command::new(&config.executable);
+    for argument in &config.args {
+        command.arg(argument.replace("{file}", &scene_path));
+    }
+    if !has_file_placeholder {
+        command.arg(path);
+    }
+    command.spawn().map_err(|error| {
+        format!(
+            "外部エディタを起動できません ({}): {error}",
+            config.executable
+        )
+    })?;
+    Ok(Some(config.executable))
 }

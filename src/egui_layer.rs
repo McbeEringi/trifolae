@@ -279,12 +279,9 @@ pub(crate) fn show_camera_indicator(
 
 pub(crate) fn install_japanese_font(ctx: &egui::Context) {
     let mut installed = 0;
-    for (path, index) in io::system_japanese_fonts() {
-        let Ok(bytes) = io::read_binary(&path) else {
-            continue;
-        };
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = index;
+    for font in io::system_japanese_fonts() {
+        let mut data = egui::FontData::from_owned(font.bytes);
+        data.index = font.index;
         let font_name = format!("system-japanese-{installed}");
         ctx.add_font(egui::FontInsert::new(
             &font_name,
@@ -300,7 +297,7 @@ pub(crate) fn install_japanese_font(ctx: &egui::Context) {
                 },
             ],
         ));
-        eprintln!("日本語フォントを読み込みました: {}", path.display());
+        eprintln!("日本語フォントを読み込みました: {}", font.name);
         installed += 1;
     }
     if installed == 0 {

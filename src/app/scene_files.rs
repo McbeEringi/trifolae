@@ -1,15 +1,11 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::{editor, egui_layer, io, rhai_scene, shader, wgpu_layer};
+use crate::{egui_layer, io, rhai_scene, shader, wgpu_layer};
 
 use super::{State, UserEvent};
 
 impl State {
     pub(super) fn reload_scene_if_changed(&mut self) {
-        if self.last_reload_check.elapsed() < Duration::from_millis(200) {
-            return;
-        }
-        self.last_reload_check = Instant::now();
         let source = match self.scene_input.poll_update() {
             Ok(Some(source)) => source,
             Ok(None) => return,
@@ -19,7 +15,7 @@ impl State {
                 return;
             }
         };
-        match rhai_scene::compile(&source) {
+        match rhai_scene::compile(&source.text) {
             Ok(scene) => {
                 let scene_function = scene.wgsl();
                 let shader_source = match shader::compose(&self.current_functions, &scene_function)
@@ -42,7 +38,7 @@ impl State {
                 self.camera.morph = 0.0;
                 self.morph_started = Instant::now();
                 self.update_camera();
-                let message = format!("{}を再読み込みしました", self.scene_input.display_name());
+                let message = format!("{}を再読み込みしました", self.scene_input.source().name);
                 eprintln!("{message}");
                 self.push_log(&message);
             }
@@ -59,12 +55,11 @@ impl State {
         self.export_dialog = None;
         self.scene_input_revision = self.scene_input_revision.wrapping_add(1);
         self.welcome_open = false;
-        let message = format!("{}の監視を開始しました", self.scene_input.display_name());
+        let message = format!("{}の監視を開始しました", self.scene_input.source().name);
         eprintln!("{message}");
         self.push_log(&message);
 
-        let source = self.scene_input.initial_source().to_owned();
-        let scene = match rhai_scene::compile(&source) {
+        let scene = match rhai_scene::compile(&self.scene_input.source().text) {
             Ok(scene) => scene,
             Err(error) => {
                 eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
@@ -99,7 +94,7 @@ impl State {
     }
 
     pub(super) fn open_external_editor(&mut self, path: &std::path::Path) {
-        match editor::open_scene(path) {
+        match io::open_external_editor(path) {
             Ok(Some(executable)) => {
                 let message = format!("外部エディタを起動しました: {executable}");
                 eprintln!("{message}");
@@ -117,18 +112,15 @@ impl State {
         if self.file_dialog_busy {
             return;
         }
-        let dialog: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<io::SceneInput>, String>> + Send>,
-        > = match action {
-            egui_layer::WelcomeAction::Open => Box::pin(io::choose_scene_file()),
-            egui_layer::WelcomeAction::New => Box::pin(io::create_scene_file(&self.scene_input)),
-        };
         self.file_dialog_busy = true;
         let proxy = self.event_loop_proxy.clone();
-        std::thread::spawn(move || {
-            let result = pollster::block_on(dialog);
+        let complete = move |result| {
             let _ = proxy.send_event(UserEvent::SceneDialogFinished(result));
-        });
+        };
+        match action {
+            egui_layer::WelcomeAction::Open => io::choose_scene_file(complete),
+            egui_layer::WelcomeAction::New => io::create_scene_file(&self.scene_input, complete),
+        }
     }
 
     pub(super) fn open_scene_dialog(&mut self) {

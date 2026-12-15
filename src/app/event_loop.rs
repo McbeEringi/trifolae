@@ -20,13 +20,13 @@ use crate::io;
 #[cfg(target_os = "linux")]
 use crate::platform::linux::{desktop_theme, wayland_input};
 
-use super::{App, State, UserEvent, is_rhai_scene_file, viewport::QUALITY_FADE_DURATION};
+use super::{App, State, UserEvent, viewport::QUALITY_FADE_DURATION};
 
 impl App {
     fn open_received_scene(&mut self, path: PathBuf) {
         #[cfg(target_os = "macos")]
         eprintln!("[mac-open] opening scene path: {path:?}");
-        if !is_rhai_scene_file(&path) {
+        if !io::is_rhai_scene_file(&path) {
             #[cfg(target_os = "macos")]
             eprintln!("[mac-open] ignored path with unsupported extension");
             return;
@@ -35,7 +35,7 @@ impl App {
             self.pending_external_open_files.push(path);
             return;
         };
-        match io::open_scene(Some(path.clone())) {
+        match io::open_scene(path.clone()) {
             Ok(scene_input) => {
                 state.install_scene_input(scene_input);
                 state.open_external_editor(&path);
@@ -119,7 +119,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(path) = std::mem::take(&mut self.pending_external_open_files)
             .into_iter()
-            .find(|path| is_rhai_scene_file(path))
+            .find(|path| io::is_rhai_scene_file(path))
         {
             self.open_received_scene(path);
         }
@@ -207,7 +207,7 @@ impl ApplicationHandler<UserEvent> for App {
                     "[mac-open] event loop received {} path(s): {paths:?}",
                     paths.len()
                 );
-                if let Some(path) = paths.into_iter().find(|path| is_rhai_scene_file(path)) {
+                if let Some(path) = paths.into_iter().find(|path| io::is_rhai_scene_file(path)) {
                     self.open_received_scene(path);
                 } else {
                     eprintln!("[mac-open] no .rhai path in the received list");
@@ -227,7 +227,7 @@ impl ApplicationHandler<UserEvent> for App {
             #[cfg(target_os = "linux")]
             UserEvent::WaylandDndDrop(paths) => {
                 let received_paths = !paths.is_empty();
-                if let Some(path) = paths.into_iter().find(|path| is_rhai_scene_file(path)) {
+                if let Some(path) = paths.into_iter().find(|path| io::is_rhai_scene_file(path)) {
                     self.open_received_scene(path);
                 } else {
                     let message = if received_paths {
@@ -251,9 +251,9 @@ impl ApplicationHandler<UserEvent> for App {
         let dropped_candidates = std::mem::take(&mut self.dropped_scene_candidates);
         if let Some(path) = dropped_candidates
             .into_iter()
-            .find(|path| is_rhai_scene_file(path))
+            .find(|path| io::is_rhai_scene_file(path))
         {
-            match io::open_scene(Some(path.clone())) {
+            match io::open_scene(path.clone()) {
                 Ok(scene_input) => {
                     if let Some(state) = &mut self.state {
                         state.install_scene_input(scene_input);
@@ -371,8 +371,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
-        let poll_at =
-            (state.last_reload_check + Duration::from_millis(200)).min(state.next_fps_update_at);
+        let poll_at = state
+            .scene_input
+            .next_poll_at()
+            .map_or(state.next_fps_update_at, |at| at.min(state.next_fps_update_at));
         let deadline = if continuous {
             frame_interval
                 .map(|_| state.next_frame_at.min(poll_at))

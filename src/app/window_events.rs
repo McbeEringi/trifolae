@@ -10,11 +10,11 @@ use winit::{
     window::WindowId,
 };
 
-use crate::egui_layer;
+use crate::{egui_layer, io};
 
 #[cfg(target_os = "windows")]
 use super::WindowsWindowRestore;
-use super::{App, CameraKey, CameraView, is_rhai_scene_file};
+use super::{App, CameraKey, CameraView};
 
 fn camera_key_for_event(event: &winit::event::KeyEvent, shift: bool) -> Option<CameraKey> {
     match &event.logical_key {
@@ -101,7 +101,7 @@ impl App {
         }
         match &event {
             WindowEvent::HoveredFile(path) => {
-                let hovered = is_rhai_scene_file(path);
+                let hovered = io::is_rhai_scene_file(path);
                 if state.file_drop_hovered != hovered {
                     state.file_drop_hovered = hovered;
                     state.redraw_requested = true;
@@ -120,7 +120,7 @@ impl App {
                 return;
             }
             WindowEvent::DroppedFile(path) => {
-                if is_rhai_scene_file(path) {
+                if io::is_rhai_scene_file(path) {
                     self.dropped_scene_candidates.push(path.clone());
                 }
                 state.file_drop_hovered = false;

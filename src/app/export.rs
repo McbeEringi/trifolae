@@ -9,7 +9,7 @@ use std::{
 use crate::{
     egui_layer::{ExportDialog, ExportDialogAction},
     io,
-    mesh::{self, ExportFormat, ExportOptions},
+    mesh::{self, ExportOptions},
 };
 
 use super::{State, TouchGesture, UserEvent};
@@ -72,11 +72,9 @@ impl State {
             .destination()
             .map(|path| io::resolve_export_path(&self.scene_input, &path))
             .unwrap_or_else(|| io::default_export_path(&self.scene_input, extension));
-        let picker = io::choose_export_file(&suggested, extension);
         self.file_dialog_busy = true;
         let proxy = self.event_loop_proxy.clone();
-        std::thread::spawn(move || {
-            let path = pollster::block_on(picker);
+        io::choose_export_file(&suggested, extension, move |path| {
             let _ = proxy.send_event(UserEvent::ExportPathChosen(path));
         });
     }
@@ -132,25 +130,9 @@ impl State {
                 let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
                 progress.store(thousandths, Ordering::Relaxed);
             };
-            let result = io::create_binary_output(&path).and_then(|mut output| {
-                let summary = match options.format {
-                    ExportFormat::Stl => mesh::export_stl_to_writer(
-                        &scene,
-                        options.cell_size_mm,
-                        options.simplify_mm,
-                        &mut output,
-                        &mut report_progress,
-                    ),
-                    ExportFormat::Obj => mesh::export_obj_to_writer(
-                        &scene,
-                        options.cell_size_mm,
-                        options.simplify_mm,
-                        &mut output,
-                        &mut report_progress,
-                    ),
-                }?;
-                output.finish()?;
-                Ok((summary.vertices, summary.faces))
+            let result = io::write_output(&path, |output| {
+                mesh::export_to_writer(&scene, options, output, &mut report_progress)
+                    .map(|summary| (summary.vertices, summary.faces))
             });
             if result.is_ok() {
                 progress.store(1000, Ordering::Relaxed);

@@ -7,7 +7,6 @@ mod app;
 mod camera;
 mod capture;
 mod cli;
-mod editor;
 mod egui_layer;
 mod io;
 mod mesh;

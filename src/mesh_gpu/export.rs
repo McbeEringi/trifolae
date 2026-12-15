@@ -11,7 +11,7 @@ use super::{
 
 const MAX_GPU_EVALUATORS: usize = 8;
 
-pub(crate) fn export_stl<W: Write + Seek>(
+pub(crate) fn export_stl<W: Write + Seek + ?Sized>(
     scene: &Scene,
     cell_size_mm: f32,
     simplify_mm: f32,
@@ -46,7 +46,7 @@ pub(crate) fn export_stl<W: Write + Seek>(
     Ok((vertices, faces))
 }
 
-pub(crate) fn export_obj<W: Write>(
+pub(crate) fn export_obj<W: Write + ?Sized>(
     scene: &Scene,
     cell_size_mm: f32,
     simplify_mm: f32,
@@ -278,7 +278,7 @@ fn classify_regions(
     Ok(active)
 }
 
-fn write_stl_triangle<W: Write>(writer: &mut W, triangle: [[f32; 3]; 3]) -> Result<(), String> {
+fn write_stl_triangle<W: Write + ?Sized>(writer: &mut W, triangle: [[f32; 3]; 3]) -> Result<(), String> {
     let normal = normalize(cross(
         sub(triangle[1], triangle[0]),
         sub(triangle[2], triangle[0]),

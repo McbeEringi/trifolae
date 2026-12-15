@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Trifolae</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Trifolae</h1>
+      <select id="scenes" aria-label="保存したシーン" disabled></select>
+      <button id="new" type="button" disabled>新規</button>
+      <button id="open" type="button" disabled>Rhai を開く</button>
+      <input id="file" type="file" accept=".rhai" hidden>
+      <button id="save" type="button" disabled>Rhai をダウンロード</button>
+      <button id="shader" type="button" disabled>WGSL をダウンロード</button>
+      <button id="fit" type="button" disabled>全体表示</button>
+    </header>
+    <main>
+      <section class="editor" aria-label="Rhai エディタ">
+        <div id="editor">
+          <textarea id="source" aria-label="Rhai ソース" spellcheck="false" disabled></textarea>
+        </div>
+        <footer>
+          <span id="storage" role="status"></span>
+        </footer>
+      </section>
+      <section class="preview" aria-label="3D プレビュー">
+        <canvas id="view" aria-label="3D プレビュー。ドラッグで回転、スクロールで拡大縮小"></canvas>
+        <pre id="status" role="status"></pre>
+      </section>
+    </main>
+    <noscript>Trifolae のブラウザ版には JavaScript が必要です。</noscript>
+  </body>
+</html>

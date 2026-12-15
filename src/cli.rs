@@ -178,34 +178,19 @@ pub(crate) fn run() {
         };
         let scene = load_scene(&cli_scene_path);
         let path = PathBuf::from(format!("scene.{extension}"));
-        let result = match format {
-            mesh::ExportFormat::Stl => io::create_binary_output(&path).and_then(|mut output| {
-                let summary = mesh::export_stl_to_writer(
-                    &scene,
-                    cell_size_mm,
-                    simplify_mm,
-                    &mut output,
-                    &mut |_| {},
-                )?;
-                output.finish()?;
-                Ok((summary.vertices, summary.faces))
-            }),
-            mesh::ExportFormat::Obj => io::create_binary_output(&path).and_then(|mut output| {
-                let summary = mesh::export_obj_to_writer(
-                    &scene,
-                    cell_size_mm,
-                    simplify_mm,
-                    &mut output,
-                    &mut |_| {},
-                )?;
-                output.finish()?;
-                Ok((summary.vertices, summary.faces))
-            }),
+        let options = mesh::ExportOptions {
+            format,
+            cell_size_mm,
+            simplify_mm,
         };
+        let result = io::write_output(&path, |output| {
+            mesh::export_to_writer(&scene, options, output, &mut |_| {})
+        });
         match result {
-            Ok((vertices, faces)) => {
-                println!("scene.{extension} ({label}): {vertices} vertices, {faces} triangles")
-            }
+            Ok(summary) => println!(
+                "scene.{extension} ({label}): {} vertices, {} triangles",
+                summary.vertices, summary.faces
+            ),
             Err(error) => {
                 eprintln!("mesh export failed: {error}");
                 std::process::exit(1);

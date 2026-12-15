@@ -62,16 +62,12 @@ pub(crate) fn create_glyph_atlas(
 pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
     use ab_glyph::{Font, FontRef, ScaleFont, point};
 
-    let candidates = io::system_japanese_fonts();
     let mut atlas = vec![0_u8; (GLYPH_ATLAS_WIDTH * GLYPH_CELL_HEIGHT) as usize];
     let mut loaded_fonts = 0;
     let characters: Vec<char> = "0123456789-.".chars().collect();
     let mut rendered = vec![false; characters.len()];
-    for (path, index) in candidates {
-        let Ok(bytes) = io::read_binary(&path) else {
-            continue;
-        };
-        let Ok(font) = FontRef::try_from_slice_and_index(&bytes, index) else {
+    for source in io::system_japanese_fonts() {
+        let Ok(font) = FontRef::try_from_slice_and_index(&source.bytes, source.index) else {
             continue;
         };
         let scaled = font.as_scaled(GLYPH_FONT_SIZE);
@@ -108,7 +104,7 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
             }
         }
         if rendered_from_font {
-            eprintln!("座標ラベル用フォントを読み込みました: {}", path.display());
+            eprintln!("座標ラベル用フォントを読み込みました: {}", source.name);
             loaded_fonts += 1;
             if loaded_fonts == 3 || rendered.iter().all(|&glyph| glyph) {
                 break;

@@ -80,7 +80,6 @@ struct State {
     current_functions: String,
     morph_started: Instant,
     morph_duration: Duration,
-    last_reload_check: Instant,
     camera: Camera,
     reset_camera: Camera,
     show_guides: bool,
@@ -144,12 +143,6 @@ struct WindowsWindowRestore {
     decorated: bool,
 }
 
-fn is_rhai_scene_file(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("rhai"))
-}
-
 impl State {
     async fn new(
         window: Arc<Window>,
@@ -158,9 +151,8 @@ impl State {
         event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     ) -> Self {
         let size = window.inner_size();
-        let welcome_open = !scene_input.has_path();
-        let source = scene_input.initial_source().to_owned();
-        let (scene, initial_scene_error) = match rhai_scene::compile(&source) {
+        let welcome_open = !scene_input.has_document();
+        let (scene, initial_scene_error) = match rhai_scene::compile(&scene_input.source().text) {
             Ok(scene) => (scene, None),
             Err(error) => (
                 rhai_scene::compile(io::default_scene_source())
@@ -352,7 +344,6 @@ impl State {
             current_functions: scene_function,
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),
-            last_reload_check: Instant::now(),
             camera: initial_camera,
             reset_camera: initial_camera,
             show_guides: true,
@@ -459,22 +450,14 @@ struct App {
 
 pub(crate) fn run(scene_arg: Option<PathBuf>) {
     let (scene_input, startup_error, startup_editor_path) = match scene_arg {
-        Some(path) => match io::open_scene(Some(path.clone())) {
+        Some(path) => match io::open_scene(path.clone()) {
             Ok(input) => {
-                let editor_path = is_rhai_scene_file(&path).then_some(path);
+                let editor_path = io::is_rhai_scene_file(&path).then_some(path);
                 (input, None, editor_path)
             }
-            Err(error) => (
-                io::open_scene(None).expect("create default scene"),
-                Some(error),
-                None,
-            ),
+            Err(error) => (io::default_scene(), Some(error), None),
         },
-        None => (
-            io::open_scene(None).expect("create default scene"),
-            None,
-            None,
-        ),
+        None => (io::default_scene(), None, None),
     };
     let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "windows")]
