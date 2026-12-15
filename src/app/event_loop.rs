@@ -207,6 +207,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             #[cfg(target_arch = "wasm32")]
+            UserEvent::WebZoom(log_delta) => {
+                if let Some(state) = &mut self.state {
+                    state.zoom_by_log(log_delta);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
             UserEvent::WebCameraView(view) => {
                 if let Some(state) = &mut self.state {
                     state.interrupt_keyboard_camera_motion();

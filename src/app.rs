@@ -503,6 +503,8 @@ pub(crate) enum UserEvent {
     #[cfg(target_arch = "wasm32")]
     WebResolution(u32),
     #[cfg(target_arch = "wasm32")]
+    WebZoom(f32),
+    #[cfg(target_arch = "wasm32")]
     WebCameraView(CameraView),
     #[cfg(target_arch = "wasm32")]
     WebSceneChanged { input: io::SceneInput, fit: bool },

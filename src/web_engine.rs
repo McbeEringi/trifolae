@@ -120,6 +120,15 @@ pub fn set_render_resolution(percent: u32) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
+pub fn zoom_viewport(log_delta: f32) -> Result<(), String> {
+    if !log_delta.is_finite() {
+        return Err("ズーム量が不正です".to_owned());
+    }
+    send_viewport_event(app::UserEvent::WebZoom(log_delta.clamp(-1.0, 1.0)))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
 pub fn set_camera_view(axis: &str) -> Result<(), String> {
     use camera::CameraView::*;
     let view = match axis {

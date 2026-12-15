@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { generateSdfCompletions } from "./sdf-completions.mjs";
 
 const web = fileURLToPath(new URL(".", import.meta.url));
 const target = "../target/web-engine";
+generateSdfCompletions();
 
 function run(command, args) {
   const result = spawnSync(command, args, { cwd: web, stdio: "inherit" });

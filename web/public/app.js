@@ -1,5 +1,5 @@
 import { createCameraIndicator } from "./camera-indicator.js";
-import { rhaiParser } from "./rhai-language.js";
+import { completionCommand, completionTab, withSdfCompletions } from "./rhai-completion.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 
 const DEFAULT_SCENE = `// Trifolae scene
@@ -11,6 +11,7 @@ const source = element("source");
 const scenePicker = element("scenes");
 const shaderButton = element("shader");
 const fitButton = element("fit");
+const canvas = element("view");
 const resolution = element("resolution");
 const cameraIndicator = element("camera-indicator");
 const status = text => { element("status").textContent = text; };
@@ -128,13 +129,19 @@ source.disabled = false;
 source.addEventListener("input", changeDocument);
 for (const id of ["scenes", "new", "open", "save"]) element(id).disabled = false;
 
-import("https://cm.6ca.me/index.mjs").then(({ EditorView, StreamLanguage, setup }) => {
+Promise.all([
+  import("https://cm.6ca.me/index.mjs"),
+  import("./sdf-completions.js").catch(() => ({ default: [] })),
+]).then(([cm, { default: completions }]) => {
+  const { EditorView, StreamLanguage, acceptCompletion, keymap, setup } = cm;
+  const startCompletion = cm.startCompletion ?? (keymap && completionCommand(keymap, "Ctrl-Space"));
   editor = new EditorView({
     parent: element("editor"),
     doc: source.value,
     extensions: [
+      keymap ? completionTab(keymap, acceptCompletion) : [],
       setup,
-      StreamLanguage ? StreamLanguage.define(rhaiParser) : [],
+      StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, startCompletion)) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) changeDocument();
@@ -196,6 +203,15 @@ resolution.oninput = () => {
 };
 const showCamera = createCameraIndicator(cameraIndicator, axis =>
   viewportAction(() => engine.set_camera_view(axis)));
+canvas.addEventListener("wheel", event => {
+  if (!viewportStarted || !event.ctrlKey) return;
+  event.preventDefault();
+  // Do not let winit also interpret this gesture as a two-finger scroll.
+  event.stopImmediatePropagation();
+  const mode = event.deltaMode;
+  const pixels = event.deltaY * (mode === 1 ? 16 : mode === 2 ? canvas.clientHeight : 1);
+  if (pixels) viewportAction(() => engine.zoom_viewport(pixels * 0.01));
+}, { capture: true, passive: false });
 
 let sceneStatus = "";
 status("WebGPU を初期化中…");
@@ -205,7 +221,7 @@ try {
   engine = wasm;
   shaderButton.disabled = false;
   viewportStarted = true;
-  wasm.start_viewport(element("view"), activeScene.name, text(), (event, message) => {
+  wasm.start_viewport(canvas, activeScene.name, text(), (event, message) => {
     switch (event) {
       case "ready":
         status(sceneStatus);

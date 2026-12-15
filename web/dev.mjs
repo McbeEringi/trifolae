@@ -1,7 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import config from "./cloudflare.config.ts";
+import { generateSdfCompletions } from "./sdf-completions.mjs";
 
+generateSdfCompletions();
 const { name, compatibilityDate, assets } = config.worker;
 const server = new Miniflare({
   host: "127.0.0.1",

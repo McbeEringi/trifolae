@@ -4,3 +4,4 @@ node_modules/
 .env*
 public/wasm/
 public/bontan.rhai
+public/sdf-completions.js

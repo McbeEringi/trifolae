@@ -66,6 +66,7 @@ section { min-width: 0; min-height: 0; }
 }
 #source[hidden] { display: none; }
 #editor .cm-scroller { overflow: auto; }
+#editor .cm-completionInfo { white-space: pre-wrap; }
 footer {
   align-items: flex-start;
   max-height: 40%;
@@ -81,6 +82,7 @@ footer {
   touch-action: none;
   background: #2d3440;
 }
+#view:focus { outline: none; }
 #camera-indicator {
   --axis-length: 42px;
   --tip-diameter: 24px;
