@@ -16,7 +16,7 @@ OpenSCADのように形状をテキストで組み立てながら、SDF（符号
 - 対応するプリミティブは球、ボックス、円柱。
 - 球とボックスには`color`と`opacity`を指定できる。smooth unionの領域では距離に応じて材質も補間する。
 - SDFを中心に置く理由は、滑らかな合成を直接表せ、同じ距離関数をGPU表示とCPU側のポリゴン化に使えるため。
-- RhaiのOpenSCAD風APIは`sphere(radius)`, `cube([x,y,z])`, `cylinder(height,radius)`、`.translate()`, `.scale()`, `.rotate()`（度数法）, `.offset()`、および配列引数のsmooth CSG関数である。スクリプトの最終式は形状を返す。`hull`はsmooth unionによる近似、`minkowski`は26方向のsupport planeによる凸包近似である。
+- シーンスクリプトの最終式は形状を返す。Rhaiのプリミティブと操作は [RHAI_API.md](RHAI_API.md) を参照。
 
 ## 画面表示
 

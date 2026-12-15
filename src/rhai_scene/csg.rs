@@ -1,4 +1,4 @@
-use rhai::{Array, Dynamic, Engine, EvalAltResult, FnPtr, NativeCallContext};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, FnPtr, Map, NativeCallContext};
 
 use crate::scene::{Shape, Shape2};
 
@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use super::{
     EvalResult, extrude_profile,
-    values::{nonnegative, number},
+    values::{array, nonnegative, num_option, number, options, required},
 };
 
 thread_local! {
@@ -29,6 +29,28 @@ impl Drop for SmoothnessGuard {
 
 pub(super) fn reset_smoothness() {
     OPERATOR_SMOOTHNESS.with(|value| value.set(0.0));
+}
+
+macro_rules! register_difference {
+    ($engine:expr, $kind:ty) => {
+        for name in ["difference", "dif"] {
+            $engine.register_fn(name, |base: $kind| base);
+            $engine.register_fn(name, |base: $kind, rest: Array| {
+                subtraction(Dynamic::from(base), rest, current())
+            });
+            $engine.register_fn(name, |base: $kind, k: Dynamic, rest: Array| {
+                subtraction(Dynamic::from(base), rest, number(&k)?)
+            });
+        }
+        $engine.register_fn("difference", |base: $kind, args: Map| {
+            options(&args, &["shapes", "smoothness"])?;
+            subtraction(
+                Dynamic::from(base),
+                array(required(&args, "shapes")?)?,
+                num_option(&args, "smoothness", current())?,
+            )
+        });
+    };
 }
 
 pub(super) fn register(engine: &mut Engine) {
@@ -54,104 +76,82 @@ pub(super) fn register(engine: &mut Engine) {
     );
     engine.register_fn(
         "smoothness",
-        |context: NativeCallContext, value: Dynamic, callback: FnPtr| -> EvalResult<Dynamic> {
-            let value = nonnegative(number(&value)?)?;
-            let _guard = SmoothnessGuard::push(value);
-            callback.call_within_context(&context, ())
+        |context: NativeCallContext, callback: FnPtr| with_smoothness(context, current(), callback),
+    );
+    engine.register_fn(
+        "smoothness",
+        |context: NativeCallContext, value: Dynamic, callback: FnPtr| {
+            with_smoothness(context, number(&value)?, callback)
         },
     );
-
+    engine.register_fn("smoothness", |context: NativeCallContext, args: Map| {
+        options(&args, &["smoothness", "shape"])?;
+        let callback = required(&args, "shape")?
+            .clone()
+            .try_cast::<FnPtr>()
+            .ok_or_else(|| {
+                Box::<EvalAltResult>::from("shapeには引数なしの関数を指定してください")
+            })?;
+        with_smoothness(
+            context,
+            num_option(&args, "smoothness", current())?,
+            callback,
+        )
+    });
     register_csg(
         engine,
         "union",
         |k, shapes| Shape::SmoothUnion { k, shapes },
         |k, shapes| Shape2::SmoothUnion { k, shapes },
+        true,
     );
     register_csg(
         engine,
         "uni",
         |k, shapes| Shape::SmoothUnion { k, shapes },
         |k, shapes| Shape2::SmoothUnion { k, shapes },
-    );
-    register_csg(
-        engine,
-        "smooth_union",
-        |k, shapes| Shape::SmoothUnion { k, shapes },
-        |k, shapes| Shape2::SmoothUnion { k, shapes },
-    );
-    register_csg(
-        engine,
-        "difference",
-        |k, shapes| Shape::SmoothDifference { k, shapes },
-        |k, shapes| Shape2::SmoothDifference { k, shapes },
+        false,
     );
     register_csg(
         engine,
         "intersection",
         |k, shapes| Shape::SmoothIntersection { k, shapes },
         |k, shapes| Shape2::SmoothIntersection { k, shapes },
+        true,
     );
     register_csg(
         engine,
         "int",
         |k, shapes| Shape::SmoothIntersection { k, shapes },
         |k, shapes| Shape2::SmoothIntersection { k, shapes },
+        false,
     );
     register_shape_operators(engine);
-    engine.register_fn(
-        "difference",
-        |base: Shape, rest: Array| -> EvalResult<Dynamic> {
-            build_difference_csg(
-                shape_and_rest(Dynamic::from(base), rest),
-                OPERATOR_SMOOTHNESS.with(Cell::get),
-            )
-        },
-    );
-    engine.register_fn(
-        "difference",
-        |base: Shape2, rest: Array| -> EvalResult<Dynamic> {
-            build_difference_csg(
-                shape_and_rest(Dynamic::from(base), rest),
-                OPERATOR_SMOOTHNESS.with(Cell::get),
-            )
-        },
-    );
-    engine.register_fn(
-        "difference",
-        |base: Shape, rest: Array, smoothness: Dynamic| -> EvalResult<Dynamic> {
-            build_difference_csg(
-                shape_and_rest(Dynamic::from(base), rest),
-                nonnegative(number(&smoothness)?)?,
-            )
-        },
-    );
-    engine.register_fn(
-        "difference",
-        |base: Shape2, rest: Array, smoothness: Dynamic| -> EvalResult<Dynamic> {
-            build_difference_csg(
-                shape_and_rest(Dynamic::from(base), rest),
-                nonnegative(number(&smoothness)?)?,
-            )
-        },
-    );
-    engine.register_fn("dif", |base: Shape, rest: Array| -> EvalResult<Dynamic> {
-        build_difference_csg(
-            shape_and_rest(Dynamic::from(base), rest),
-            OPERATOR_SMOOTHNESS.with(Cell::get),
-        )
-    });
-    engine.register_fn("dif", |base: Shape2, rest: Array| -> EvalResult<Dynamic> {
-        build_difference_csg(
-            shape_and_rest(Dynamic::from(base), rest),
-            OPERATOR_SMOOTHNESS.with(Cell::get),
-        )
-    });
-    engine.register_fn("hull", |items: Array| -> EvalResult<Shape> {
-        Ok(Shape::hull(shapes(items)?))
-    });
-    engine.register_fn("minkowski", |items: Array| -> EvalResult<Shape> {
-        Ok(Shape::minkowski(shapes(items)?))
-    });
+    register_difference!(engine, Shape);
+    register_difference!(engine, Shape2);
+}
+
+fn current() -> f32 {
+    OPERATOR_SMOOTHNESS.with(Cell::get)
+}
+
+fn with_smoothness(context: NativeCallContext, k: f32, callback: FnPtr) -> EvalResult<Dynamic> {
+    let _guard = SmoothnessGuard::push(nonnegative(k)?);
+    let shape: Dynamic = callback.call_within_context(&context, ())?;
+    if shape.is::<Shape>() || shape.is::<Shape2>() {
+        Ok(shape)
+    } else {
+        Err("smoothnessの関数はSdf2またはSdf3を返してください".into())
+    }
+}
+
+fn subtraction(base: Dynamic, rest: Array, k: f32) -> EvalResult<Dynamic> {
+    build_csg(
+        nonnegative(k)?,
+        shape_and_rest(base, rest),
+        |k, shapes| Shape::SmoothDifference { k, shapes },
+        |k, shapes| Shape2::SmoothDifference { k, shapes },
+    )
 }
 
 fn into_shape3(value: Dynamic) -> EvalResult<Shape> {
@@ -182,7 +182,7 @@ fn register_shape_operators(engine: &mut Engine) {
 }
 
 fn combine_shapes2(op: &str, a: Shape2, b: Shape2) -> Shape2 {
-    let k = OPERATOR_SMOOTHNESS.with(Cell::get);
+    let k = current();
     let shapes = vec![a, b];
     match op {
         "+" => Shape2::SmoothUnion { k, shapes },
@@ -192,7 +192,7 @@ fn combine_shapes2(op: &str, a: Shape2, b: Shape2) -> Shape2 {
 }
 
 fn combine_shapes(op: &str, a: Shape, b: Shape) -> Shape {
-    let k = OPERATOR_SMOOTHNESS.with(Cell::get);
+    let k = current();
     let shapes = vec![a, b];
     match op {
         "+" => Shape::SmoothUnion { k, shapes },
@@ -206,6 +206,7 @@ fn register_csg(
     name: &str,
     build3: fn(f32, Vec<Shape>) -> Shape,
     build2: fn(f32, Vec<Shape2>) -> Shape2,
+    named: bool,
 ) {
     engine.register_fn(
         name,
@@ -214,15 +215,20 @@ fn register_csg(
         },
     );
     engine.register_fn(name, move |items: Array| -> EvalResult<Dynamic> {
-        let smoothness = OPERATOR_SMOOTHNESS.with(Cell::get);
+        let smoothness = current();
         build_csg(smoothness, items, build3, build2)
     });
-    engine.register_fn(
-        name,
-        move |items: Array, smoothness: Dynamic| -> EvalResult<Dynamic> {
-            build_csg(nonnegative(number(&smoothness)?)?, items, build3, build2)
-        },
-    );
+    if named {
+        engine.register_fn(name, move |args: Map| {
+            options(&args, &["shapes", "smoothness"])?;
+            build_csg(
+                nonnegative(num_option(&args, "smoothness", current())?)?,
+                array(required(&args, "shapes")?)?,
+                build3,
+                build2,
+            )
+        });
+    }
 }
 
 fn build_csg(
@@ -231,8 +237,11 @@ fn build_csg(
     build3: fn(f32, Vec<Shape>) -> Shape,
     build2: fn(f32, Vec<Shape2>) -> Shape2,
 ) -> EvalResult<Dynamic> {
-    if items.len() == 1 {
-        return Ok(items.into_iter().next().expect("one input shape"));
+    if let [only] = items.as_slice() {
+        if only.is::<Shape>() || only.is::<Shape2>() {
+            return Ok(only.clone());
+        }
+        return Err("配列にはSdf2またはSdf3形状を指定してください".into());
     }
     if items.is_empty() {
         return Err("形状配列を空にできません".into());
@@ -255,15 +264,6 @@ fn shape_and_rest(base: Dynamic, rest: Array) -> Array {
     items.push(base);
     items.extend(rest);
     items
-}
-
-fn build_difference_csg(items: Array, smoothness: f32) -> EvalResult<Dynamic> {
-    build_csg(
-        smoothness,
-        items,
-        |k, shapes| Shape::SmoothDifference { k, shapes },
-        |k, shapes| Shape2::SmoothDifference { k, shapes },
-    )
 }
 
 fn shapes(items: Array) -> EvalResult<Vec<Shape>> {

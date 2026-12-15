@@ -1,265 +1,347 @@
-use rhai::{Array, Dynamic, Engine, EvalAltResult};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, Map};
 
 use crate::scene::{Shape, Shape2};
 
 use super::{
-    EvalResult,
-    values::{number, positive, vector, vector2_array, vector2_dynamic},
+    EvalResult, extrude_profile,
+    values::{array, nonnegative, number, options, positive, splat, vector},
 };
 
+macro_rules! register_transform {
+    ($engine:expr, $kind:ty, $name:literal, $key:literal, $parse:expr, $default:expr, $build:ident) => {
+        $engine.register_fn($name, |shape: $kind| $build(shape, $default));
+        register_transform!(@with_args $engine, $kind, $name, $key, $parse, $default, $build);
+    };
+    (@with_args $engine:expr, $kind:ty, $name:literal, $key:literal, $parse:expr, $default:expr, $build:ident) => {
+        $engine.register_fn($name, |shape: $kind, value: Dynamic| {
+            $build(shape, ($parse)(&value)?)
+        });
+        $engine.register_fn($name, |shape: $kind, args: Map| {
+            options(&args, &[$key])?;
+            $build(shape, args.get($key).map_or(Ok($default), $parse)?)
+        });
+    };
+}
+
+macro_rules! register_axis {
+    ($engine:expr, $kind:ty, $name:expr, $axis:expr, $default:expr, $n:literal, $build:ident) => {
+        $engine.register_fn($name, |shape: $kind| shape);
+        let axis = $axis;
+        $engine.register_fn($name, move |shape: $kind, value: Dynamic| {
+            let mut values = [$default; $n];
+            values[axis] = number(&value)?;
+            $build(shape, values)
+        });
+    };
+}
+
 pub(super) fn register(engine: &mut Engine) {
-    engine.register_fn(
+    register_transform!(
+        engine,
+        Shape2,
         "linear_extrude",
-        |profile: Shape2, depth: Dynamic| -> EvalResult<Shape> {
-            let depth = positive(number(&depth)?)?;
-            Ok(Shape::Extrude2 {
-                profile: Box::new(profile),
-                half_depth: depth * 0.5,
-                material: Default::default(),
-            })
-        },
+        "depth",
+        number,
+        1.0,
+        extrude
     );
-    engine.register_fn("rotate_extrude", |profile: Shape2| -> Shape {
-        make_revolve(profile, 0.0)
-    });
-    engine.register_fn(
+    register_transform!(
+        engine,
+        Shape2,
         "rotate_extrude",
-        |profile: Shape2, radial_offset: Dynamic| -> EvalResult<Shape> {
-            Ok(make_revolve(profile, number(&radial_offset)?))
-        },
+        "offset",
+        number,
+        0.0,
+        revolve
     );
-    engine.register_fn(
+
+    register_transform!(@with_args
+        engine,
+        Shape,
         "translate",
-        |shape: Shape, offset: Array| -> EvalResult<Shape> {
-            Ok(Shape::Translate {
-                offset: vector(&offset)?,
-                shape: Box::new(shape),
-            })
-        },
+        "pos",
+        vector::<3>,
+        [0.0; 3],
+        translate3
     );
-    engine.register_fn(
+    register_transform!(@with_args
+        engine,
+        Shape2,
         "translate",
-        |shape: Shape, z: Dynamic| -> EvalResult<Shape> {
-            Ok(Shape::Translate {
-                offset: [0.0, 0.0, number(&z)?],
-                shape: Box::new(shape),
-            })
-        },
+        "pos",
+        vector::<2>,
+        [0.0; 2],
+        translate2
     );
-    engine.register_fn("move", |shape: Shape, offset: Array| -> EvalResult<Shape> {
-        Ok(Shape::Translate {
-            offset: vector(&offset)?,
-            shape: Box::new(shape),
-        })
+    engine.register_fn("move", |shape: Shape| shape);
+    engine.register_fn("move", |shape: Shape2| shape);
+    engine.register_fn("move", |shape: Shape, value: Array| {
+        translate3(shape, vector(&Dynamic::from(value))?)
     });
-    engine.register_fn("move", |shape: Shape, z: Dynamic| -> EvalResult<Shape> {
-        Ok(Shape::Translate {
-            offset: [0.0, 0.0, number(&z)?],
-            shape: Box::new(shape),
-        })
+    engine.register_fn("move", |shape: Shape2, value: Array| {
+        translate2(shape, vector(&Dynamic::from(value))?)
     });
-    engine.register_fn(
-        "move",
-        |shape: Shape2, offset: Array| -> EvalResult<Shape2> {
-            let offset = vector2_array(&offset)?;
-            Ok(Shape2::Translate {
-                offset,
-                shape: Box::new(shape),
-            })
-        },
+
+    register_transform!(
+        engine, Shape, "scale", "value", splat::<3>, [1.0; 3], scale3
     );
-    engine.register_fn(
-        "translate",
-        |shape: Shape2, offset: Array| -> EvalResult<Shape2> {
-            let [x, y] = vector2_array(&offset)?;
-            Ok(Shape2::Translate {
-                offset: [x, y],
-                shape: Box::new(shape),
-            })
-        },
+    register_transform!(
+        engine, Shape2, "scale", "value", splat::<2>, [1.0; 2], scale2
     );
-    engine.register_fn("scale", |shape: Shape, scale: Array| -> EvalResult<Shape> {
-        let factor = vector(&scale)?;
-        if factor.iter().any(|value| value.abs() <= f32::EPSILON) {
-            return Err("scaleの各値は0以外にしてください".into());
-        }
-        Ok(Shape::Scale {
-            factor,
-            shape: Box::new(shape),
-        })
-    });
-    engine.register_fn(
-        "scale",
-        |shape: Shape, scale: Dynamic| -> EvalResult<Shape> {
-            let scale = positive(number(&scale)?)?;
-            Ok(Shape::Scale {
-                factor: [scale; 3],
-                shape: Box::new(shape),
-            })
-        },
+    register_transform!(
+        engine,
+        Shape,
+        "rotate",
+        "value",
+        vector::<3>,
+        [0.0; 3],
+        rotate3
     );
-    engine.register_fn("mat", |shape: Shape, values: Array| -> EvalResult<Shape> {
-        let matrix = matrix4(&values)?;
-        let inverse = inverse4(matrix)
-            .ok_or_else(|| Box::<EvalAltResult>::from("matには可逆な行列を指定してください"))?;
-        let distance_scale = matrix_scale_bound4(matrix, inverse);
-        Ok(Shape::Matrix {
-            matrix,
-            inverse,
-            distance_scale,
-            shape: Box::new(shape),
-        })
-    });
-    engine.register_fn(
-        "mat",
-        |shape: Shape2, values: Array| -> EvalResult<Shape2> {
-            let matrix = matrix3(&values)?;
-            let inverse = inverse3(matrix)
-                .ok_or_else(|| Box::<EvalAltResult>::from("matには可逆な行列を指定してください"))?;
-            let distance_scale = matrix_scale_bound3(matrix, inverse);
-            Ok(Shape2::Matrix {
-                matrix,
-                inverse,
-                distance_scale,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn("bend", |shape: Shape, amount: Array| -> EvalResult<Shape> {
-        Ok(Shape::bend(vector(&amount)?, shape))
-    });
-    engine.register_fn(
+    register_transform!(engine, Shape2, "rotate", "value", number, 0.0, rotate2);
+    register_transform!(engine, Shape, "bend", "value", vector::<3>, [0.0; 3], bend3);
+    register_transform!(
+        engine,
+        Shape2,
         "bend",
-        |shape: Shape2, amount: Array| -> EvalResult<Shape2> {
-            Ok(Shape::bend2(vector2_array(&amount)?, shape))
-        },
+        "value",
+        vector::<2>,
+        [0.0; 2],
+        bend2
     );
-    engine.register_fn(
+    register_transform!(
+        engine,
+        Shape,
         "elongate",
-        |shape: Shape, half_length: Array| -> EvalResult<Shape> {
-            let half_length = vector(&half_length)?;
-            if half_length.iter().any(|value| *value < 0.0) {
-                return Err("elongateの各値は0以上にしてください".into());
-            }
-            Ok(Shape::Elongate {
-                half_length,
-                shape: Box::new(shape),
-            })
-        },
+        "value",
+        vector::<3>,
+        [0.0; 3],
+        elongate3
     );
-    engine.register_fn(
+    register_transform!(
+        engine,
+        Shape2,
         "elongate",
-        |shape: Shape2, half_length: Array| -> EvalResult<Shape2> {
-            let half_length = vector2_array(&half_length)?;
-            if half_length.iter().any(|value| *value < 0.0) {
-                return Err("elongateの各値は0以上にしてください".into());
-            }
-            Ok(Shape2::Elongate {
-                half_length,
-                shape: Box::new(shape),
-            })
-        },
+        "value",
+        vector::<2>,
+        [0.0; 2],
+        elongate2
     );
-    engine.register_fn(
-        "scale",
-        |shape: Shape2, scale: Dynamic| -> EvalResult<Shape2> {
-            let factor = vector2_dynamic(&scale)?;
-            if factor.iter().any(|v| v.abs() <= f32::EPSILON) {
-                return Err("scaleの各値は0以外にしてください".into());
-            }
-            Ok(Shape2::Scale {
-                factor,
-                shape: Box::new(shape),
-            })
-        },
+    register_transform!(engine, Shape, "offset", "value", number, 0.0, offset3);
+    register_transform!(engine, Shape2, "offset", "value", number, 0.0, offset2);
+    register_transform!(engine, Shape, "shell", "value", number, 0.0, shell3);
+    register_transform!(engine, Shape2, "shell", "value", number, 0.0, shell2);
+
+    for (i, (m, r, s, b, e)) in [
+        ("moveX", "rotateX", "scaleX", "bendX", "elongateX"),
+        ("moveY", "rotateY", "scaleY", "bendY", "elongateY"),
+        ("moveZ", "rotateZ", "scaleZ", "bendZ", "elongateZ"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        register_axis!(engine, Shape, m, i, 0.0, 3, translate3);
+        register_axis!(engine, Shape, r, i, 0.0, 3, rotate3);
+        register_axis!(engine, Shape, s, i, 1.0, 3, scale3);
+        register_axis!(engine, Shape, b, i, 0.0, 3, bend3);
+        register_axis!(engine, Shape, e, i, 0.0, 3, elongate3);
+        if i < 2 {
+            register_axis!(engine, Shape2, m, i, 0.0, 2, translate2);
+            register_axis!(engine, Shape2, s, i, 1.0, 2, scale2);
+            register_axis!(engine, Shape2, b, i, 0.0, 2, bend2);
+            register_axis!(engine, Shape2, e, i, 0.0, 2, elongate2);
+        }
+    }
+
+    register_transform!(
+        engine,
+        Shape,
+        "mat",
+        "mat",
+        array,
+        vec![
+            1.into(),
+            0.into(),
+            0.into(),
+            0.into(),
+            1.into(),
+            0.into(),
+            0.into(),
+            0.into(),
+            1.into()
+        ],
+        mat3
     );
-    engine.register_fn(
-        "scale",
-        |shape: Shape2, scale: Array| -> EvalResult<Shape2> {
-            let factor = vector2_array(&scale)?;
-            if factor.iter().any(|v| v.abs() <= f32::EPSILON) {
-                return Err("scaleの各値は0以外にしてください".into());
-            }
-            Ok(Shape2::Scale {
-                factor,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "rotate",
-        |shape: Shape, rotation: Array| -> EvalResult<Shape> {
-            let radians = vector(&rotation)?;
-            Ok(Shape::Rotate {
-                degrees: radians.map(f32::to_degrees),
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "rotate",
-        |shape: Shape, angle: Dynamic| -> EvalResult<Shape> {
-            Ok(Shape::Rotate {
-                degrees: [0.0, 0.0, number(&angle)?.to_degrees()],
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "rotate",
-        |shape: Shape2, angle: Dynamic| -> EvalResult<Shape2> {
-            Ok(Shape2::Rotate {
-                radians: number(&angle)?,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "offset",
-        |shape: Shape, amount: Dynamic| -> EvalResult<Shape> {
-            Ok(Shape::Offset {
-                amount: number(&amount)?,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "offset",
-        |shape: Shape2, amount: Dynamic| -> EvalResult<Shape2> {
-            Ok(Shape2::Offset {
-                amount: number(&amount)?,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "shell",
-        |shape: Shape, thickness: Dynamic| -> EvalResult<Shape> {
-            let thickness = positive(number(&thickness)?)?;
-            Ok(Shape::Shell {
-                thickness,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "shell",
-        |shape: Shape2, thickness: Dynamic| -> EvalResult<Shape2> {
-            let thickness = positive(number(&thickness)?)?;
-            Ok(Shape2::Shell {
-                thickness,
-                shape: Box::new(shape),
-            })
-        },
+    register_transform!(
+        engine,
+        Shape2,
+        "mat",
+        "mat",
+        array,
+        vec![1.into(), 0.into(), 0.into(), 1.into()],
+        mat2
     );
 }
 
-fn make_revolve(profile: Shape2, radial_offset: f32) -> Shape {
-    Shape::Revolve2 {
+fn extrude(profile: Shape2, depth: f32) -> EvalResult<Shape> {
+    Ok(extrude_profile(profile, positive(depth)?))
+}
+
+fn revolve(profile: Shape2, radial_offset: f32) -> EvalResult<Shape> {
+    Ok(Shape::Revolve2 {
         profile: Box::new(profile),
         radial_offset,
-        material: Default::default(),
+    })
+}
+
+macro_rules! coordinate_transform {
+    ($fun:ident, $kind:ident, $case:ident, $field:ident, $n:literal, $identity:expr) => {
+        fn $fun(shape: $kind, $field: [f32; $n]) -> EvalResult<$kind> {
+            Ok(if $field == [$identity; $n] {
+                shape
+            } else {
+                $kind::$case {
+                    $field,
+                    shape: Box::new(shape),
+                }
+            })
+        }
+    };
+}
+
+coordinate_transform!(translate2, Shape2, Translate, offset, 2, 0.0);
+coordinate_transform!(translate3, Shape, Translate, offset, 3, 0.0);
+
+fn check_scale(factors: &[f32]) -> EvalResult<()> {
+    if factors.iter().any(|value| value.abs() <= f32::EPSILON) {
+        return Err("scaleの各値は0以外にしてください".into());
     }
+    Ok(())
+}
+
+fn scale2(shape: Shape2, factor: [f32; 2]) -> EvalResult<Shape2> {
+    check_scale(&factor)?;
+    Ok(if factor == [1.0; 2] {
+        shape
+    } else {
+        Shape2::Scale {
+            factor,
+            shape: Box::new(shape),
+        }
+    })
+}
+
+fn scale3(shape: Shape, factor: [f32; 3]) -> EvalResult<Shape> {
+    check_scale(&factor)?;
+    Ok(if factor == [1.0; 3] {
+        shape
+    } else {
+        Shape::Scale {
+            factor,
+            shape: Box::new(shape),
+        }
+    })
+}
+
+fn rotate2(shape: Shape2, radians: f32) -> EvalResult<Shape2> {
+    Ok(if radians == 0.0 {
+        shape
+    } else {
+        Shape2::Rotate {
+            radians,
+            shape: Box::new(shape),
+        }
+    })
+}
+
+fn rotate3(shape: Shape, radians: [f32; 3]) -> EvalResult<Shape> {
+    let degrees = radians.map(f32::to_degrees);
+    if !degrees.iter().all(|v| v.is_finite()) {
+        return Err("回転角が大きすぎます".into());
+    }
+    Ok(if radians == [0.0; 3] {
+        shape
+    } else {
+        Shape::Rotate {
+            degrees,
+            shape: Box::new(shape),
+        }
+    })
+}
+
+fn bend2(shape: Shape2, amount: [f32; 2]) -> EvalResult<Shape2> {
+    Ok(if amount == [0.0; 2] {
+        shape
+    } else {
+        Shape::bend2(amount, shape)
+    })
+}
+
+fn bend3(shape: Shape, amount: [f32; 3]) -> EvalResult<Shape> {
+    Ok(if amount == [0.0; 3] {
+        shape
+    } else {
+        Shape::bend(amount, shape)
+    })
+}
+
+macro_rules! register_shape_builders {
+    ($kind:ident, $n:literal, $elongate:ident, $offset:ident, $shell:ident) => {
+        fn $elongate(shape: $kind, half_length: [f32; $n]) -> EvalResult<$kind> {
+            for value in half_length {
+                nonnegative(value)?;
+            }
+            Ok(if half_length == [0.0; $n] {
+                shape
+            } else {
+                $kind::Elongate {
+                    half_length,
+                    shape: Box::new(shape),
+                }
+            })
+        }
+        fn $offset(shape: $kind, amount: f32) -> EvalResult<$kind> {
+            Ok(if amount == 0.0 {
+                shape
+            } else {
+                $kind::Offset {
+                    amount,
+                    shape: Box::new(shape),
+                }
+            })
+        }
+        fn $shell(shape: $kind, thickness: f32) -> EvalResult<$kind> {
+            Ok($kind::Shell {
+                thickness: nonnegative(thickness)?,
+                shape: Box::new(shape),
+            })
+        }
+    };
+}
+register_shape_builders!(Shape, 3, elongate3, offset3, shell3);
+register_shape_builders!(Shape2, 2, elongate2, offset2, shell2);
+
+fn mat2(shape: Shape2, values: Array) -> EvalResult<Shape2> {
+    let matrix = matrix3(&values)?;
+    let inverse = inverse3(matrix)
+        .ok_or_else(|| Box::<EvalAltResult>::from("matには可逆な行列を指定してください"))?;
+    Ok(Shape2::Matrix {
+        matrix,
+        inverse,
+        distance_scale: matrix_scale_bound3(matrix, inverse),
+        shape: Box::new(shape),
+    })
+}
+
+fn mat3(shape: Shape, values: Array) -> EvalResult<Shape> {
+    let matrix = matrix4(&values)?;
+    let inverse = inverse4(matrix)
+        .ok_or_else(|| Box::<EvalAltResult>::from("matには可逆な行列を指定してください"))?;
+    Ok(Shape::Matrix {
+        matrix,
+        inverse,
+        distance_scale: matrix_scale_bound4(matrix, inverse),
+        shape: Box::new(shape),
+    })
 }
 
 fn matrix_rows(values: &Array, dimension: usize) -> EvalResult<Vec<Vec<f32>>> {

@@ -1,11 +1,8 @@
-use super::{Shape, Shape2, length, sub};
+use super::{Shape, Shape2};
 
 impl Shape2 {
     pub(super) fn distance_lipschitz_bound(&self) -> f32 {
         match self {
-            Self::Line { a, b, radii } => {
-                line_lipschitz_bound((a[0] - b[0]).hypot(a[1] - b[1]), radii[0], radii[1])
-            }
             Self::Offset { shape, .. }
             | Self::Shell { shape, .. }
             | Self::Translate { shape, .. }
@@ -50,9 +47,13 @@ impl Shape2 {
                 (1.0 - x).abs() * a.distance_lipschitz_bound()
                     + x.abs() * b.distance_lipschitz_bound()
             }
+            Self::MaterialColor { shape, .. } | Self::MaterialOpacity { shape, .. } => {
+                shape.distance_lipschitz_bound()
+            }
             Self::Circle { .. }
             | Self::Pie { .. }
             | Self::Rect { .. }
+            | Self::Line { .. }
             | Self::Polygon { .. }
             | Self::Arc { .. } => 1.0,
         }
@@ -63,9 +64,6 @@ impl Shape {
     // Conservative Lipschitz upper bound used to certify empty export regions.
     pub(super) fn distance_lipschitz_bound(&self) -> f32 {
         match self {
-            Self::Line { a, b, radii, .. } => {
-                line_lipschitz_bound(length(sub(*a, *b)), radii[0], radii[1])
-            }
             Self::Extrude2 { profile, .. } => profile.distance_lipschitz_bound().max(1.0),
             Self::Revolve2 { profile, .. } => profile.distance_lipschitz_bound(),
             Self::Matrix {
@@ -124,20 +122,11 @@ impl Shape {
             }
             Self::Sphere { .. }
             | Self::Box { .. }
+            | Self::Line { .. }
             | Self::Cylinder { .. }
             | Self::Cone { .. }
             | Self::Torus { .. }
-            | Self::TorusKnot { .. }
-            | Self::Minkowski { .. } => 1.0,
+            | Self::TorusKnot { .. } => 1.0,
         }
-    }
-}
-
-fn line_lipschitz_bound(length: f32, radius_a: f32, radius_b: f32) -> f32 {
-    let radius_slope = (radius_a - radius_b).abs() / length.max(1.0e-8);
-    if length <= 1.0e-8 || radius_slope < 1.0 {
-        1.0
-    } else {
-        1.0 + radius_slope
     }
 }

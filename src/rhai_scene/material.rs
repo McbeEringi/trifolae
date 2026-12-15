@@ -1,76 +1,139 @@
-use rhai::{Array, Dynamic, Engine, EvalAltResult};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, Map};
 
-use crate::scene::Shape;
+use crate::scene::{Material, Shape, Shape2};
 
 use super::{
     EvalResult,
-    values::{number, unit},
+    values::{num_option, number, options, vector},
 };
 
+macro_rules! register_material {
+    ($engine:expr, $kind:ident) => {
+        $engine.register_fn("color", |shape: $kind| set_color(shape, default_color()));
+        $engine.register_fn("color", |shape: $kind, value: Array| -> EvalResult<$kind> {
+            Ok(set_color(shape, color(&Dynamic::from(value))?))
+        });
+        $engine.register_fn(
+            "color",
+            |shape: $kind, value: String| -> EvalResult<$kind> {
+                Ok(set_color(shape, parse_color(&value)?))
+            },
+        );
+        $engine.register_fn("color", |shape: $kind, args: Map| -> EvalResult<$kind> {
+            options(&args, &["color"])?;
+            Ok(set_color(
+                shape,
+                args.get("color")
+                    .map_or_else(|| Ok(default_color()), color)?,
+            ))
+        });
+        for name in ["opacity", "alpha"] {
+            $engine.register_fn(name, |shape: $kind| {
+                shape.with_opacity(Material::default().opacity)
+            });
+            $engine.register_fn(name, |shape: $kind, value: Dynamic| -> EvalResult<$kind> {
+                set_opacity(shape, number(&value)?)
+            });
+        }
+        $engine.register_fn("opacity", |shape: $kind, args: Map| -> EvalResult<$kind> {
+            options(&args, &["value"])?;
+            set_opacity(
+                shape,
+                num_option(&args, "value", Material::default().opacity)?,
+            )
+        });
+    };
+}
+
 pub(super) fn register(engine: &mut Engine) {
-    engine.register_fn(
-        "color",
-        |shape: Shape, values: Array| -> EvalResult<Shape> {
-            let channels = values.iter().map(number).collect::<EvalResult<Vec<_>>>()?;
-            let rgba = match channels.as_slice() {
-                [r, g, b] => [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), 1.0],
-                [r, g, b, a] => [
-                    r.clamp(0.0, 1.0),
-                    g.clamp(0.0, 1.0),
-                    b.clamp(0.0, 1.0),
-                    a.clamp(0.0, 1.0),
-                ],
-                _ => return Err("colorにはRGBまたはRGBA配列を指定してください".into()),
-            };
-            Ok(set_color(shape, rgba))
-        },
-    );
-    engine.register_fn("color", |shape: Shape, hex: String| -> EvalResult<Shape> {
-        let rgba = parse_hex_rgba(&hex).map_err(Box::<EvalAltResult>::from)?;
-        Ok(set_color(shape, rgba))
-    });
-    engine.register_fn("rgb", |hex: String| -> EvalResult<Array> {
-        let color = parse_hex_rgb(&hex).map_err(Box::<EvalAltResult>::from)?;
-        Ok(color
-            .into_iter()
-            .map(|channel| Dynamic::from_float(channel as f64))
-            .collect())
-    });
+    register_material!(engine, Shape2);
+    register_material!(engine, Shape);
     engine.register_fn("hex2rgba", |hex: String| -> EvalResult<Array> {
-        let color = parse_hex_rgba(&hex).map_err(Box::<EvalAltResult>::from)?;
-        Ok(color
+        let rgba = parse_hex_rgba(&hex).map_err(Box::<EvalAltResult>::from)?;
+        Ok(rgba
             .into_iter()
             .map(|v| Dynamic::from_float(v as f64))
             .collect())
     });
-    engine.register_fn(
-        "opacity",
-        |shape: Shape, alpha: Dynamic| -> EvalResult<Shape> {
-            Ok(Shape::MaterialOpacity {
-                opacity: unit(&alpha)?,
-                shape: Box::new(shape),
-            })
-        },
-    );
-    engine.register_fn(
-        "alpha",
-        |shape: Shape, alpha: Dynamic| -> EvalResult<Shape> {
-            let opacity = unit(&alpha)?;
-            Ok(Shape::MaterialOpacity {
-                opacity,
-                shape: Box::new(shape),
-            })
-        },
-    );
 }
 
-fn parse_hex_rgb(hex: &str) -> Result<[f32; 3], &'static str> {
-    let rgba = parse_hex_rgba(hex)?;
-    Ok([rgba[0], rgba[1], rgba[2]])
+struct Color {
+    rgb: [f32; 3],
+    alpha: Option<f32>,
+}
+
+fn default_color() -> Color {
+    Color {
+        rgb: Material::default().color,
+        alpha: None,
+    }
+}
+
+fn color(value: &Dynamic) -> EvalResult<Color> {
+    if let Ok(hex) = value.clone().into_string() {
+        return parse_color(&hex);
+    }
+    let [r, g, b, a] = vector(value)?;
+    Ok(Color {
+        rgb: [r, g, b].map(|v| v.clamp(0.0, 1.0)),
+        alpha: Some(a.clamp(0.0, 1.0)),
+    })
+}
+
+fn parse_color(hex: &str) -> EvalResult<Color> {
+    let [r, g, b, a] = parse_hex_rgba(hex).map_err(Box::<EvalAltResult>::from)?;
+    Ok(Color {
+        rgb: [r, g, b],
+        alpha: matches!(hex.len(), 5 | 9).then_some(a),
+    })
+}
+
+trait MaterialShape: Sized {
+    fn with_color(self, color: [f32; 3]) -> Self;
+    fn with_opacity(self, opacity: f32) -> Self;
+}
+
+macro_rules! impl_material_shape {
+    ($kind:ident) => {
+        impl MaterialShape for $kind {
+            fn with_color(self, color: [f32; 3]) -> Self {
+                Self::MaterialColor {
+                    color,
+                    shape: Box::new(self),
+                }
+            }
+            fn with_opacity(self, opacity: f32) -> Self {
+                Self::MaterialOpacity {
+                    opacity,
+                    shape: Box::new(self),
+                }
+            }
+        }
+    };
+}
+impl_material_shape!(Shape);
+impl_material_shape!(Shape2);
+
+fn set_color<S: MaterialShape>(shape: S, color: Color) -> S {
+    let shape = shape.with_color(color.rgb);
+    if let Some(alpha) = color.alpha {
+        shape.with_opacity(alpha)
+    } else {
+        shape
+    }
+}
+
+fn set_opacity<S: MaterialShape>(shape: S, value: f32) -> EvalResult<S> {
+    if !(0.0..=1.0).contains(&value) {
+        return Err("不透明度は0〜1にしてください".into());
+    }
+    Ok(shape.with_opacity(value))
 }
 
 fn parse_hex_rgba(hex: &str) -> Result<[f32; 4], &'static str> {
-    let digits = hex.strip_prefix('#').unwrap_or(hex);
+    let digits = hex
+        .strip_prefix('#')
+        .ok_or("カラーコードは#から始めてください")?;
     if !digits.is_ascii() {
         return Err("不正な16進カラーコードです");
     }
@@ -104,19 +167,4 @@ fn parse_hex_rgba(hex: &str) -> Result<[f32; 4], &'static str> {
         _ => return Err("カラーコードは #GG、#RGB、#RGBA、#RRGGBB、#RRGGBBAA形式にしてください"),
     };
     Ok(channels.map(|channel| channel as f32 / 255.0))
-}
-
-fn set_color(shape: Shape, rgba: [f32; 4]) -> Shape {
-    let shape = Shape::MaterialColor {
-        color: [rgba[0], rgba[1], rgba[2]],
-        shape: Box::new(shape),
-    };
-    if rgba[3] >= 1.0 {
-        shape
-    } else {
-        Shape::MaterialOpacity {
-            opacity: rgba[3],
-            shape: Box::new(shape),
-        }
-    }
 }

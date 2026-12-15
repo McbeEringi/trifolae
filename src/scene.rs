@@ -2,8 +2,6 @@ mod bounds;
 mod lipschitz;
 mod wgsl;
 
-use bounds::{add, minkowski_planes, union_bounds};
-
 #[derive(Debug, Clone)]
 pub(crate) enum Shape {
     Sphere {
@@ -15,6 +13,7 @@ pub(crate) enum Shape {
         center: [f32; 3],
         half_size: [f32; 3],
         rounding: f32,
+        edges: Option<[[f32; 4]; 3]>,
         material: Material,
     },
     Cylinder {
@@ -37,7 +36,6 @@ pub(crate) enum Shape {
         angle: f32,
         material: Material,
     },
-    #[allow(dead_code)] // Kept for later re-enabling; the Rhai API is currently disabled.
     TorusKnot {
         major_radius: f32,
         minor_radius: f32,
@@ -53,12 +51,10 @@ pub(crate) enum Shape {
     Extrude2 {
         profile: Box<Shape2>,
         half_depth: f32,
-        material: Material,
     },
     Revolve2 {
         profile: Box<Shape2>,
         radial_offset: f32,
-        material: Material,
     },
     Matrix {
         matrix: [[f32; 4]; 4],
@@ -120,10 +116,6 @@ pub(crate) enum Shape {
         b: Box<Shape>,
         x: f32,
     },
-    Minkowski {
-        planes: Vec<([f32; 3], f32)>,
-        bounds: ([f32; 3], [f32; 3]),
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +169,14 @@ pub(crate) enum Shape2 {
         distance_scale: f32,
         shape: Box<Shape2>,
     },
+    MaterialColor {
+        color: [f32; 3],
+        shape: Box<Shape2>,
+    },
+    MaterialOpacity {
+        opacity: f32,
+        shape: Box<Shape2>,
+    },
     SmoothUnion {
         k: f32,
         shapes: Vec<Shape2>,
@@ -207,8 +207,8 @@ pub(crate) enum Shape2 {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Material {
-    color: [f32; 3],
-    opacity: f32,
+    pub(crate) color: [f32; 3],
+    pub(crate) opacity: f32,
 }
 
 impl Default for Material {
@@ -279,29 +279,8 @@ impl Shape {
             shape: Box::new(shape),
         }
     }
-
-    pub(crate) fn hull(shapes: Vec<Self>) -> Self {
-        let (min, max) = union_bounds(&shapes);
-        let k = (0..3)
-            .map(|axis| max[axis] - min[axis])
-            .fold(0.001, f32::max);
-        Self::SmoothUnion { k, shapes }
-    }
-
-    pub(crate) fn minkowski(shapes: Vec<Self>) -> Self {
-        let bounds = shapes.iter().map(Self::bounds).fold(
-            ([0.0; 3], [0.0; 3]),
-            |(min, max), (shape_min, shape_max)| (add(min, shape_min), add(max, shape_max)),
-        );
-        let planes = minkowski_planes(&shapes);
-        Self::Minkowski { planes, bounds }
-    }
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn length(a: [f32; 3]) -> f32 {
-    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }

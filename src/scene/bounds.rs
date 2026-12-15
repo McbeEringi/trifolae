@@ -1,4 +1,4 @@
-use super::{Shape, Shape2, length, sub};
+use super::{Shape, Shape2, sub};
 
 impl Shape2 {
     pub(crate) fn bounds(&self) -> ([f32; 2], [f32; 2]) {
@@ -101,6 +101,9 @@ impl Shape2 {
                     min[1].abs().max(max[1].abs()) + half_length[1],
                 ];
                 ([-radius[0], -radius[1]], radius)
+            }
+            Self::MaterialColor { shape, .. } | Self::MaterialOpacity { shape, .. } => {
+                shape.bounds()
             }
             Self::Morph { a, b, x } => morph_bounds(a.bounds(), b.bounds(), *x),
         }
@@ -236,99 +239,8 @@ impl Shape {
                 (sub(min, pad), add(max, pad))
             }
             Shape::Morph { a, b, x } => morph_bounds(a.bounds(), b.bounds(), *x),
-            Shape::Minkowski { bounds, .. } => *bounds,
         }
     }
-
-    fn support(&self, normal: [f32; 3]) -> f32 {
-        match self {
-            Shape::Sphere { center, radius, .. } => dot(*center, normal) + radius * length(normal),
-            Shape::Box {
-                center, half_size, ..
-            } => {
-                dot(*center, normal)
-                    + half_size[0] * normal[0].abs()
-                    + half_size[1] * normal[1].abs()
-                    + half_size[2] * normal[2].abs()
-            }
-            Shape::Cone { .. }
-            | Shape::Torus { .. }
-            | Shape::TorusKnot { .. }
-            | Shape::Line { .. }
-            | Shape::Extrude2 { .. }
-            | Shape::Revolve2 { .. }
-            | Shape::Matrix { .. }
-            | Shape::Bend { .. }
-            | Shape::Elongate { .. }
-            | Shape::Morph { .. } => bounds_support(self.bounds(), normal),
-            Shape::Cylinder {
-                center,
-                radius,
-                height,
-                ..
-            } => {
-                dot(*center, normal)
-                    + radius * (normal[0] * normal[0] + normal[1] * normal[1]).sqrt()
-                    + height * 0.5 * normal[2].abs()
-            }
-            Shape::Translate { offset, shape } => shape.support(normal) + dot(*offset, normal),
-            Shape::Scale { factor, shape } => shape.support([
-                normal[0] * factor[0],
-                normal[1] * factor[1],
-                normal[2] * factor[2],
-            ]),
-            Shape::Rotate { degrees, shape } => shape.support(rotate_xyz_inverse(normal, *degrees)),
-            Shape::Offset { amount, shape } => shape.support(normal) + amount * length(normal),
-            Shape::Shell { thickness, shape } => {
-                shape.support(normal) + thickness * 0.5 * length(normal)
-            }
-            Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
-                shape.support(normal)
-            }
-            Shape::SmoothUnion { k, shapes } => {
-                shapes
-                    .iter()
-                    .map(|shape| shape.support(normal))
-                    .fold(f32::NEG_INFINITY, f32::max)
-                    + k * 0.25 * length(normal)
-            }
-            Shape::SmoothDifference { shapes, .. } => {
-                shapes.first().map_or(0.0, |shape| shape.support(normal))
-            }
-            Shape::SmoothIntersection { shapes, .. } => shapes
-                .iter()
-                .map(|shape| shape.support(normal))
-                .fold(f32::INFINITY, f32::min),
-            Shape::Minkowski { bounds, .. } => {
-                let (min, max) = *bounds;
-                dot(
-                    [
-                        if normal[0] >= 0.0 { max[0] } else { min[0] },
-                        if normal[1] >= 0.0 { max[1] } else { min[1] },
-                        if normal[2] >= 0.0 { max[2] } else { min[2] },
-                    ],
-                    normal,
-                )
-            }
-        }
-    }
-}
-
-pub(super) fn minkowski_planes(shapes: &[Shape]) -> Vec<([f32; 3], f32)> {
-    let mut planes = Vec::with_capacity(26);
-    for x in -1..=1 {
-        for y in -1..=1 {
-            for z in -1..=1 {
-                if x == 0 && y == 0 && z == 0 {
-                    continue;
-                }
-                let normal = normalize([x as f32, y as f32, z as f32]);
-                let support = shapes.iter().map(|shape| shape.support(normal)).sum();
-                planes.push((normal, support));
-            }
-        }
-    }
-    planes
 }
 
 fn transform_bounds(
@@ -430,18 +342,6 @@ fn morph_bounds<const N: usize>(
     )
 }
 
-fn bounds_support(bounds: ([f32; 3], [f32; 3]), normal: [f32; 3]) -> f32 {
-    let (min, max) = bounds;
-    dot(
-        [
-            if normal[0] >= 0.0 { max[0] } else { min[0] },
-            if normal[1] >= 0.0 { max[1] } else { min[1] },
-            if normal[2] >= 0.0 { max[2] } else { min[2] },
-        ],
-        normal,
-    )
-}
-
 fn matrix_point(matrix: [[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
     let v = [p[0], p[1], p[2], 1.0];
     let mut out = [0.0; 3];
@@ -484,16 +384,6 @@ fn transform_bounds2(
     )
 }
 
-fn rotate_xyz_inverse(p: [f32; 3], degrees: [f32; 3]) -> [f32; 3] {
-    let r = degrees.map(f32::to_radians);
-    let (sz, cz) = r[2].sin_cos();
-    let z = [cz * p[0] + sz * p[1], -sz * p[0] + cz * p[1], p[2]];
-    let (sy, cy) = r[1].sin_cos();
-    let y = [cy * z[0] - sy * z[2], z[1], sy * z[0] + cy * z[2]];
-    let (sx, cx) = r[0].sin_cos();
-    [y[0], cx * y[1] + sx * y[2], -sx * y[1] + cx * y[2]]
-}
-
 fn rotate_xyz_forward(p: [f32; 3], degrees: [f32; 3]) -> [f32; 3] {
     let r = degrees.map(f32::to_radians);
     let (sx, cx) = r[0].sin_cos();
@@ -508,13 +398,6 @@ pub(super) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn normalize(a: [f32; 3]) -> [f32; 3] {
-    let length = length(a).max(1.0e-20);
-    [a[0] / length, a[1] / length, a[2] / length]
-}
 fn component_min(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])]
 }

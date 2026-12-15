@@ -84,8 +84,9 @@ public fn sd_line2(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, radii: vec2<f32>) -
     let h = length(ba);
     let pa = p - a;
     if h <= 1.0e-8 || abs(radii.x - radii.y) >= h {
-        let t = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-20), 0.0, 1.0);
-        return length(pa - ba * t) - mix(radii.x, radii.y, t);
+        // The larger endpoint ball contains the entire tapered segment.
+        let use_end = radii.y > radii.x;
+        return length(p - select(a, b, use_end)) - max(radii.x, radii.y);
     }
     let along = dot(pa, ba) / h;
     let across = abs(pa.x * ba.y - pa.y * ba.x) / h;
@@ -105,6 +106,16 @@ public fn sd_arc2(p_in: vec2<f32>, radius: f32, angle: f32) -> f32 {
 public fn sd_round_box3(p: vec3<f32>, half_size: vec3<f32>, radius: f32) -> f32 {
     let q = abs(p) - half_size + vec3<f32>(radius);
     return length(max(q, vec3<f32>(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - radius;
+}
+
+// Intersect the rounded sections perpendicular to each edge direction.
+public fn sd_edge_round_box3(
+    p: vec3<f32>, half_size: vec3<f32>, rx: vec4<f32>, ry: vec4<f32>, rz: vec4<f32>
+) -> f32 {
+    let dx = sd_rect2(p.yz, half_size.yz, rx);
+    let dy = sd_rect2(p.zx, half_size.zx, ry);
+    let dz = sd_rect2(p.xy, half_size.xy, rz);
+    return max(sd_box(p, vec3<f32>(0.0), half_size), max(dx, max(dy, dz)));
 }
 
 public fn sd_round_cylinder_z(p: vec3<f32>, radius: f32, half_height: f32, rounding: f32) -> f32 {
@@ -273,10 +284,9 @@ public fn sd_line3(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, radii: vec2<f32>) -
     let ba = b - a;
     let h = length(ba);
     let pa = p - a;
-    let h2 = dot(ba, ba);
     if h <= 1.0e-8 || abs(radii.x - radii.y) >= h {
-        let t = clamp(dot(pa, ba) / max(h2, 1.0e-20), 0.0, 1.0);
-        return length(pa - ba * t) - mix(radii.x, radii.y, t);
+        let use_end = radii.y > radii.x;
+        return length(p - select(a, b, use_end)) - max(radii.x, radii.y);
     }
     let along = dot(pa, ba) / h;
     let across = sqrt(max(dot(pa, pa) - along * along, 0.0));
