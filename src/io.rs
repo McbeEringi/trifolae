@@ -1,3 +1,6 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::time::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs::{self, OpenOptions},
     future::Future,
@@ -7,11 +10,13 @@ use std::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 static OUTPUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(target_arch = "wasm32"))]
 struct BinaryOutput {
     writer: Option<BufWriter<std::fs::File>>,
     target_path: PathBuf,
@@ -19,6 +24,7 @@ struct BinaryOutput {
     committed: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BinaryOutput {
     fn finish(mut self) -> Result<(), String> {
         let mut writer = self.writer.take().expect("binary output writer exists");
@@ -46,6 +52,7 @@ impl BinaryOutput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Write for BinaryOutput {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         self.writer
@@ -62,6 +69,7 @@ impl Write for BinaryOutput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Seek for BinaryOutput {
     fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
         self.writer
@@ -71,6 +79,7 @@ impl Seek for BinaryOutput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for BinaryOutput {
     fn drop(&mut self) {
         if !self.committed {
@@ -80,6 +89,7 @@ impl Drop for BinaryOutput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
     let directory = path
         .parent()
@@ -118,11 +128,14 @@ fn create_binary_output(path: &Path) -> Result<BinaryOutput, String> {
     Err(format!("{}の一時出力先を作成できません", path.display()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub trait OutputWriter: Write + Seek {}
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<W: Write + Seek> OutputWriter for W {}
 
 /// Publish a complete file only after the serializer succeeds.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_output<T>(
     path: &Path,
     write: impl FnOnce(&mut dyn OutputWriter) -> Result<T, String>,
@@ -134,6 +147,7 @@ pub fn write_output<T>(
 }
 
 const DEFAULT_SCENE: &str = "// Trifolae scene\nsphere(10);\n";
+#[cfg(not(target_arch = "wasm32"))]
 const SCENE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 pub struct SceneSource {
@@ -143,9 +157,11 @@ pub struct SceneSource {
 
 pub struct SceneInput {
     source: SceneSource,
+    #[cfg(not(target_arch = "wasm32"))]
     file: Option<WatchedFile>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct WatchedFile {
     path: PathBuf,
     stamp: (SystemTime, u64),
@@ -153,18 +169,28 @@ struct WatchedFile {
 }
 
 impl SceneInput {
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_text(name: String, text: String) -> Self {
+        Self {
+            source: SceneSource { name, text },
+        }
+    }
+
     pub fn source(&self) -> &SceneSource {
         &self.source
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn has_document(&self) -> bool {
         self.file.is_some()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn next_poll_at(&self) -> Option<Instant> {
         self.file.as_ref().map(|file| file.next_poll_at)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_update(&mut self) -> Result<Option<&SceneSource>, String> {
         let Some(file) = &mut self.file else {
             return Ok(None);
@@ -190,6 +216,7 @@ impl SceneInput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn default_scene() -> SceneInput {
     SceneInput {
         file: None,
@@ -200,12 +227,14 @@ pub fn default_scene() -> SceneInput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_rhai_scene_file(path: &Path) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("rhai"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_scene(path: PathBuf) -> Result<SceneInput, String> {
     let stamp = scene_file_stamp(&path)?;
     let text = read_text(&path)?;
@@ -222,6 +251,7 @@ pub fn open_scene(path: PathBuf) -> Result<SceneInput, String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_file_stamp(path: &Path) -> Result<(SystemTime, u64), String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("{}の状態を確認できません: {error}", path.display()))?;
@@ -238,6 +268,7 @@ pub fn default_scene_source() -> &'static str {
     DEFAULT_SCENE
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn choose_scene_file(
     complete: impl FnOnce(Result<Option<SceneInput>, String>) + Send + 'static,
 ) {
@@ -255,6 +286,7 @@ pub fn choose_scene_file(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn create_scene_file(
     input: &SceneInput,
     complete: impl FnOnce(Result<Option<SceneInput>, String>) + Send + 'static,
@@ -297,14 +329,17 @@ pub fn create_scene_file(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}の読み込みに失敗: {error}", path.display()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_binary(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("{}の保存に失敗: {error}", path.display()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn copy_image_to_clipboard(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
         return Err("クリップボード画像のサイズが不正です".to_string());
@@ -353,6 +388,7 @@ pub fn copy_image_to_clipboard(rgba: &[u8], width: u32, height: u32) -> Result<(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn default_export_path(input: &SceneInput, extension: &str) -> PathBuf {
     let stem = input
         .file
@@ -365,6 +401,7 @@ pub fn default_export_path(input: &SceneInput, extension: &str) -> PathBuf {
     resolve_export_path(input, Path::new(&name))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_export_path(input: &SceneInput, path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
@@ -380,6 +417,7 @@ pub fn resolve_export_path(input: &SceneInput, path: &Path) -> PathBuf {
         .join(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_destination_exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Err("保存先にはファイル名を指定してください".into()),
@@ -389,6 +427,7 @@ pub fn export_destination_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn choose_export_file(
     suggested: &Path,
     extension: &str,
@@ -417,6 +456,7 @@ pub fn choose_export_file(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_dialog<T: 'static>(
     dialog: impl Future<Output = T> + Send + 'static,
     complete: impl FnOnce(T) + Send + 'static,
@@ -430,6 +470,7 @@ pub struct FontSource {
     pub bytes: Vec<u8>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn system_japanese_fonts() -> impl Iterator<Item = FontSource> {
     static FONTS: OnceLock<Vec<(PathBuf, u32)>> = OnceLock::new();
     FONTS
@@ -444,6 +485,7 @@ pub fn system_japanese_fonts() -> impl Iterator<Item = FontSource> {
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_japanese_fonts() -> Vec<(PathBuf, u32)> {
     let mut fonts = Vec::new();
     #[cfg(target_os = "linux")]
@@ -481,11 +523,13 @@ fn resolve_japanese_fonts() -> Vec<(PathBuf, u32)> {
     fonts
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct EditorConfig {
     executable: String,
     args: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn editor_config_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
@@ -506,6 +550,7 @@ fn editor_config_path() -> Option<PathBuf> {
     base.map(|directory| directory.join("trifolae").join("editor.toml"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_editor_config() -> Result<Option<EditorConfig>, String> {
     let Some(path) = editor_config_path() else {
         return Ok(None);
@@ -541,6 +586,7 @@ fn read_editor_config() -> Result<Option<EditorConfig>, String> {
     Ok(Some(EditorConfig { executable, args }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_external_editor(path: &Path) -> Result<Option<String>, String> {
     let Some(config) = read_editor_config()? else {
         return Ok(None);
@@ -564,4 +610,27 @@ pub fn open_external_editor(path: &Path) -> Result<Option<String>, String> {
         )
     })?;
     Ok(Some(config.executable))
+}
+
+
+#[cfg(target_arch = "wasm32")]
+static WEB_FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_web_font(bytes: Vec<u8>) {
+    if !bytes.is_empty() {
+        let _ = WEB_FONT.set(bytes);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn system_japanese_fonts() -> impl Iterator<Item = FontSource> {
+    WEB_FONT
+        .get()
+        .map(|bytes| FontSource {
+            name: "Zen Maru Gothic".to_owned(),
+            index: 0,
+            bytes: bytes.clone(),
+        })
+        .into_iter()
 }

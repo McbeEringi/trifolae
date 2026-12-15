@@ -1,9 +1,9 @@
-use std::{
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use crate::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
 
-use crate::{capture, egui_layer, io, wgpu_layer};
+use crate::{egui_layer, wgpu_layer};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{capture, io};
 
 use super::State;
 use crate::egui_layer::PanelActions;
@@ -74,7 +74,7 @@ impl State {
             height,
             preview_width,
             preview_height,
-            self.config.format,
+            self.render_format,
             &self.scene_bind_group_layout,
             &self.present_bind_group_layout,
             &self.resolution,
@@ -94,6 +94,7 @@ impl State {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn capture_viewport_to_clipboard(&mut self) {
         self.capture_pending = true;
         self.redraw_requested = true;
@@ -101,6 +102,7 @@ impl State {
         self.window.request_redraw();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn copy_full_resolution_to_clipboard(&mut self) {
         let width = self.config.width;
         let height = self.scene_view_height.min(self.config.height).max(1);
@@ -111,7 +113,7 @@ impl State {
                 .texture(wgpu_layer::SceneTarget::FullResolution),
             width,
             height,
-            self.config.format,
+            self.render_format,
         )
         .and_then(|rgba| io::copy_image_to_clipboard(&rgba, width, height))
         {
@@ -144,8 +146,12 @@ impl State {
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
         let mut welcome_action = None;
+        #[cfg(not(target_arch = "wasm32"))]
         let mut export_action = None;
+        #[cfg(not(target_arch = "wasm32"))]
         let export_available = self.can_open_export_dialog();
+        #[cfg(target_arch = "wasm32")]
+        let export_available = false;
         let export_progress = self
             .export_progress
             .as_ref()
@@ -174,9 +180,11 @@ impl State {
                 &mut self.welcome_open,
                 self.file_dialog_busy,
             );
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(dialog) = &mut self.export_dialog {
                 export_action = dialog.show(&self.egui_ctx, self.file_dialog_busy);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if self.file_drop_hovered && self.export_dialog.is_none() {
                 egui_layer::show_file_drop_overlay(&self.egui_ctx);
             }
@@ -229,9 +237,11 @@ impl State {
             self.interrupt_keyboard_camera_motion();
             self.set_camera_view(view);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if panel_actions.open_export_dialog {
             self.export_mesh_as();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(action) = export_action {
             self.handle_export_dialog_action(action);
         }
@@ -251,7 +261,10 @@ impl State {
             size_in_pixels: [self.config.width, self.config.height],
             pixels_per_point: output.pixels_per_point,
         };
-        let view = frame.texture.create_view(&Default::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.render_format),
+            ..Default::default()
+        });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -265,14 +278,18 @@ impl State {
             &screen_descriptor,
         );
         let interaction_active = self.camera_interaction_active();
-        let scene_target = if self.capture_pending {
-            Some(wgpu_layer::SceneTarget::FullResolution)
-        } else if !self.preview_valid {
+        let scene_target = if !self.preview_valid {
             Some(wgpu_layer::SceneTarget::Preview)
         } else if !interaction_active && !self.full_resolution_valid {
             Some(wgpu_layer::SceneTarget::FullResolution)
         } else {
             None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let scene_target = if self.capture_pending {
+            Some(wgpu_layer::SceneTarget::FullResolution)
+        } else {
+            scene_target
         };
         let count_frame = !self.fps_refresh_only;
         let (scene_width, scene_height) = match scene_target {
@@ -404,6 +421,7 @@ impl State {
             }
             None => {}
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.capture_pending
             && matches!(scene_target, Some(wgpu_layer::SceneTarget::FullResolution))
         {

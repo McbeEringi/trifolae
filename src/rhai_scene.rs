@@ -16,6 +16,8 @@ thread_local! {
 
 fn create_engine() -> Engine {
     let mut engine = Engine::new();
+    #[cfg(target_arch = "wasm32")]
+    engine.set_max_operations(250_000);
     engine.register_type_with_name::<Shape>("Sdf3");
     engine.register_type_with_name::<Shape2>("Sdf2");
     primitives::register(&mut engine);

@@ -1,5 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
 mod export_dialog;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use export_dialog::{ExportDialog, ExportDialogAction};
 
 use std::collections::VecDeque;
@@ -47,6 +49,7 @@ pub(crate) fn show_welcome_dialog(
     action
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn show_file_drop_overlay(ctx: &egui::Context) {
     let rect = ctx.input(|input| input.content_rect());
     let painter = ctx.layer_painter(egui::LayerId::new(

@@ -6,6 +6,21 @@ mod scene;
 mod shader;
 
 #[cfg(target_arch = "wasm32")]
+use web_time as time;
+#[cfg(target_arch = "wasm32")]
+mod app;
+#[cfg(target_arch = "wasm32")]
+mod camera;
+#[cfg(target_arch = "wasm32")]
+mod egui_layer;
+#[cfg(target_arch = "wasm32")]
+mod io;
+#[cfg(target_arch = "wasm32")]
+mod wgpu_layer;
+#[cfg(target_arch = "wasm32")]
+mod wgpu_util;
+
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -57,4 +72,67 @@ mod tests {
         let error = compile("sphere(").err().unwrap();
         assert!(error.starts_with("Rhai:"));
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static VIEWPORT_PROXY: std::cell::OnceCell<winit::event_loop::EventLoopProxy<app::UserEvent>> =
+        const { std::cell::OnceCell::new() };
+    static HOST_CALLBACK: std::cell::OnceCell<js_sys::Function> =
+        const { std::cell::OnceCell::new() };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn start_viewport(
+    canvas: web_sys::HtmlCanvasElement,
+    name: String,
+    source: String,
+    font_bytes: Vec<u8>,
+    callback: js_sys::Function,
+) -> Result<(), String> {
+    HOST_CALLBACK
+        .with(|slot| slot.set(callback))
+        .map_err(|_| "ビューは起動済みです".to_owned())?;
+    io::set_web_font(font_bytes);
+    let proxy = app::run_web(canvas, io::SceneInput::from_text(name, source))?;
+    VIEWPORT_PROXY
+        .with(|slot| slot.set(proxy))
+        .map_err(|_| "イベントループは起動済みです".to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn update_scene(name: String, source: String, fit: bool) -> Result<(), String> {
+    send_viewport_event(app::UserEvent::WebSceneChanged {
+        input: io::SceneInput::from_text(name, source),
+        fit,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn fit_viewport() -> Result<(), String> {
+    send_viewport_event(app::UserEvent::WebFit)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn send_viewport_event(event: app::UserEvent) -> Result<(), String> {
+    VIEWPORT_PROXY.with(|slot| {
+        let proxy = slot
+            .get()
+            .ok_or_else(|| "ビューを起動していません".to_owned())?;
+        proxy
+            .send_event(event)
+            .map_err(|_| "ビューが終了しました".to_owned())
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_web(event: &str, message: &str) {
+    HOST_CALLBACK.with(|slot| {
+        if let Some(callback) = slot.get() {
+            let _ = callback.call2(&JsValue::UNDEFINED, &event.into(), &message.into());
+        }
+    });
 }

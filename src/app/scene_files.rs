@@ -1,54 +1,27 @@
-use std::time::Instant;
+use crate::time::Instant;
 
 use crate::{egui_layer, io, rhai_scene, shader, wgpu_layer};
 
-use super::{State, UserEvent};
+use super::State;
+#[cfg(not(target_arch = "wasm32"))]
+use super::UserEvent;
 
 impl State {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reload_scene_if_changed(&mut self) {
-        let source = match self.scene_input.poll_update() {
-            Ok(Some(source)) => source,
-            Ok(None) => return,
+        match self.scene_input.poll_update() {
+            Ok(Some(_)) => {
+                self.apply_current_scene(false);
+            }
+            Ok(None) => {}
             Err(error) => {
                 eprintln!("{error}");
                 self.push_log(&error);
-                return;
-            }
-        };
-        match rhai_scene::compile(&source.text) {
-            Ok(scene) => {
-                let scene_function = scene.wgsl();
-                let shader_source = match shader::compose(&self.current_functions, &scene_function)
-                {
-                    Ok(source) => source,
-                    Err(error) => {
-                        eprintln!("WESLシェーダーの生成に失敗: {error}");
-                        self.push_log(&format!("WESLシェーダーの生成に失敗: {error}"));
-                        return;
-                    }
-                };
-                self.pipeline = wgpu_layer::create_pipeline(
-                    &self.device,
-                    self.config.format,
-                    &self.pipeline_layout,
-                    &shader_source,
-                );
-                self.current_functions = scene_function;
-                self.scene = scene;
-                self.camera.morph = 0.0;
-                self.morph_started = Instant::now();
-                self.update_camera();
-                let message = format!("{}を再読み込みしました", self.scene_input.source().name);
-                eprintln!("{message}");
-                self.push_log(&message);
-            }
-            Err(error) => {
-                eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
-                self.push_log(&format!("シーン記述のエラー: {error}"));
             }
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn install_scene_input(&mut self, scene_input: io::SceneInput) {
         self.scene_input = scene_input;
         self.export_path = None;
@@ -58,13 +31,25 @@ impl State {
         let message = format!("{}の監視を開始しました", self.scene_input.source().name);
         eprintln!("{message}");
         self.push_log(&message);
+        self.apply_current_scene(true);
+    }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn set_web_scene(&mut self, input: io::SceneInput, fit: bool) {
+        self.scene_input = input;
+        self.web_fit_pending |= fit;
+        if self.apply_current_scene(self.web_fit_pending) {
+            self.web_fit_pending = false;
+        }
+    }
+
+    fn apply_current_scene(&mut self, fit: bool) -> bool {
         let scene = match rhai_scene::compile(&self.scene_input.source().text) {
             Ok(scene) => scene,
             Err(error) => {
                 eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
                 self.push_log(&format!("シーン記述のエラー: {error}"));
-                return;
+                return false;
             }
         };
         let scene_function = scene.wgsl();
@@ -73,26 +58,34 @@ impl State {
             Err(error) => {
                 eprintln!("WESLシェーダーの生成に失敗: {error}");
                 self.push_log(&format!("WESLシェーダーの生成に失敗: {error}"));
-                return;
+                return false;
             }
         };
         self.pipeline = wgpu_layer::create_pipeline(
             &self.device,
-            self.config.format,
+            self.render_format,
             &self.pipeline_layout,
             &shader_source,
         );
         self.current_functions = scene_function;
         self.scene = scene;
-        self.fit_camera_to_scene();
-        self.camera_target = self.camera;
-        self.held_camera_keys.clear();
-        self.keyboard_camera_suppressed = false;
+        if fit {
+            self.fit_camera_to_scene();
+            self.camera_target = self.camera;
+            self.held_camera_keys.clear();
+            self.keyboard_camera_suppressed = false;
+        } else {
+            let message = format!("{}を再読み込みしました", self.scene_input.source().name);
+            eprintln!("{message}");
+            self.push_log(&message);
+        }
         self.camera.morph = 0.0;
         self.morph_started = Instant::now();
         self.update_camera();
+        true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_external_editor(&mut self, path: &std::path::Path) {
         match io::open_external_editor(path) {
             Ok(Some(executable)) => {
@@ -108,6 +101,7 @@ impl State {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
         if self.file_dialog_busy {
             return;
@@ -123,10 +117,20 @@ impl State {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
+        let event = match action {
+            egui_layer::WelcomeAction::Open => "open",
+            egui_layer::WelcomeAction::New => "new",
+        };
+        crate::notify_web(event, "");
+    }
+
     pub(super) fn open_scene_dialog(&mut self) {
         self.launch_scene_dialog(egui_layer::WelcomeAction::Open);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn complete_scene_dialog(&mut self, result: Result<Option<io::SceneInput>, String>) {
         self.file_dialog_busy = false;
         match result {
@@ -147,7 +151,7 @@ impl State {
             .expect("compose settled scene shader");
         self.pipeline = wgpu_layer::create_pipeline(
             &self.device,
-            self.config.format,
+            self.render_format,
             &self.pipeline_layout,
             &shader_source,
         );

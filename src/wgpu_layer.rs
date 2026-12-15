@@ -1,7 +1,7 @@
 use crate::camera::Camera;
 
 pub(crate) struct SceneFrameTargets {
-    textures: [wgpu::Texture; 2],
+    _textures: [wgpu::Texture; 2],
     views: [wgpu::TextureView; 2],
     scene_bind_group: wgpu::BindGroup,
     present_bind_group: wgpu::BindGroup,
@@ -135,7 +135,7 @@ impl SceneFrameTargets {
         queue.submit([encoder.finish()]);
 
         Self {
-            textures,
+            _textures: textures,
             views,
             scene_bind_group,
             present_bind_group,
@@ -155,8 +155,9 @@ impl SceneFrameTargets {
         &self.present_bind_group
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn texture(&self, target: SceneTarget) -> &wgpu::Texture {
-        &self.textures[Self::index(target)]
+        &self._textures[Self::index(target)]
     }
 
     pub(crate) fn set_full_resolution_blend(&self, queue: &wgpu::Queue, blend: f32) {

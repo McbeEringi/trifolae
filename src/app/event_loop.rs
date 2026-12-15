@@ -1,7 +1,6 @@
+use crate::time::{Duration, Instant};
 use std::{
-    path::PathBuf,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
 };
 
 use winit::{
@@ -16,12 +15,14 @@ use winit::{
     raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle},
 };
 
-use crate::io;
+#[cfg(not(target_arch = "wasm32"))]
+use {crate::io, std::path::PathBuf};
 #[cfg(target_os = "linux")]
 use crate::platform::linux::{desktop_theme, wayland_input};
 
 use super::{App, State, UserEvent, viewport::QUALITY_FADE_DURATION};
 
+#[cfg(not(target_arch = "wasm32"))]
 impl App {
     fn open_received_scene(&mut self, path: PathBuf) {
         #[cfg(target_os = "macos")]
@@ -55,14 +56,27 @@ impl App {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_some() {
+        let Some(scene_input) = self.scene_input.take() else {
             return;
-        }
-        let window = Arc::new(
-            event_loop
-                .create_window(Window::default_attributes().with_title("Trifolae"))
-                .expect("create window"),
-        );
+        };
+        let attributes = Window::default_attributes().with_title("Trifolae");
+        #[cfg(target_arch = "wasm32")]
+        let attributes = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            attributes.with_canvas(self.canvas.take())
+        };
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => {
+                let message = format!("ウィンドウを作成できません: {error}");
+                #[cfg(target_arch = "wasm32")]
+                crate::notify_web("error", &message);
+                #[cfg(not(target_arch = "wasm32"))]
+                eprintln!("{message}");
+                event_loop.exit();
+                return;
+            }
+        };
 
         #[cfg(target_os = "windows")]
         if !self.precision_touchpad.register_window(&window) {
@@ -104,24 +118,41 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
-        let Some(scene_input) = self.scene_input.take() else {
-            event_loop.exit();
-            return;
-        };
-        self.state = Some(pollster::block_on(State::new(
-            window,
-            scene_input,
-            self.startup_error.take(),
-            self.event_loop_proxy.clone(),
-        )));
-        if let (Some(state), Some(path)) = (&mut self.state, self.startup_editor_path.take()) {
-            state.open_external_editor(&path);
-        }
-        if let Some(path) = std::mem::take(&mut self.pending_external_open_files)
-            .into_iter()
-            .find(|path| io::is_rhai_scene_file(path))
+        let startup_error = self.startup_error.take();
+        #[cfg(target_arch = "wasm32")]
         {
-            self.open_received_scene(path);
+            let proxy = self.event_loop_proxy.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let state = State::new(window, scene_input, startup_error).await;
+                let _ = proxy.send_event(UserEvent::WebReady(state.map(Box::new)));
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let state = pollster::block_on(State::new(
+                window,
+                scene_input,
+                startup_error,
+                self.event_loop_proxy.clone(),
+            ));
+            let mut state = match state {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("{error}");
+                    event_loop.exit();
+                    return;
+                }
+            };
+            if let Some(path) = self.startup_editor_path.take() {
+                state.open_external_editor(&path);
+            }
+            self.state = Some(state);
+            if let Some(path) = std::mem::take(&mut self.pending_external_open_files)
+                .into_iter()
+                .find(|path| io::is_rhai_scene_file(path))
+            {
+                self.open_received_scene(path);
+            }
         }
         #[cfg(target_os = "linux")]
         if !self.theme_listener_started {
@@ -140,16 +171,56 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebReady(Ok(mut state)) => {
+                let size = state.window.inner_size();
+                if size.width != state.config.width || size.height != state.config.height {
+                    state.resize(size.width, size.height);
+                }
+                state.fit_camera_to_scene();
+                state.update_camera();
+                state.window.request_redraw();
+                if let Some((input, fit)) = self.pending_web_scene.take() {
+                    state.set_web_scene(input, fit);
+                }
+                self.state = Some(*state);
+                crate::notify_web("ready", "");
+            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebReady(Err(error)) => {
+                crate::notify_web("error", &error);
+                _event_loop.exit();
+            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebFit => {
+                if let Some(state) = &mut self.state {
+                    state.interrupt_keyboard_camera_motion();
+                    state.fit_camera_to_scene();
+                    state.update_camera();
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebSceneChanged { input, fit } => {
+                if let Some(state) = &mut self.state {
+                    state.set_web_scene(input, fit);
+                } else {
+                    let fit = fit || self.pending_web_scene.as_ref().is_some_and(|(_, fit)| *fit);
+                    self.pending_web_scene = Some((input, fit));
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             UserEvent::SceneDialogFinished(result) => {
                 if let Some(state) = &mut self.state {
                     state.complete_scene_dialog(result);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             UserEvent::ExportPathChosen(path) => {
                 if let Some(state) = &mut self.state {
                     state.complete_export_path_picker(path);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             UserEvent::MeshExportFinished {
                 path,
                 options,
@@ -248,8 +319,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let dropped_candidates = std::mem::take(&mut self.dropped_scene_candidates);
-        if let Some(path) = dropped_candidates
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = std::mem::take(&mut self.dropped_scene_candidates)
             .into_iter()
             .find(|path| io::is_rhai_scene_file(path))
         {
@@ -316,6 +387,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let now = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
         state.reload_scene_if_changed();
         if let Some(progress) = &state.export_progress {
             let percent = progress.load(Ordering::Relaxed) / 10;
@@ -371,10 +443,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
+        let poll_at = state.next_fps_update_at;
+        #[cfg(not(target_arch = "wasm32"))]
         let poll_at = state
             .scene_input
             .next_poll_at()
-            .map_or(state.next_fps_update_at, |at| at.min(state.next_fps_update_at));
+            .map_or(poll_at, |at| at.min(poll_at));
         let deadline = if continuous {
             frame_interval
                 .map(|_| state.next_frame_at.min(poll_at))

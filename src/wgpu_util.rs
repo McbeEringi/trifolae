@@ -118,6 +118,7 @@ pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
     atlas
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_glyph_atlas_png(atlas: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = Vec::new();
     {

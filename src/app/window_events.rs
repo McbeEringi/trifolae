@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::time::Instant;
 
 #[cfg(target_os = "macos")]
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -10,7 +10,9 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{egui_layer, io};
+use crate::egui_layer;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::io;
 
 #[cfg(target_os = "windows")]
 use super::WindowsWindowRestore;
@@ -99,6 +101,7 @@ impl App {
             state.redraw_requested = true;
             state.fps_refresh_only = false;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         match &event {
             WindowEvent::HoveredFile(path) => {
                 let hovered = io::is_rhai_scene_file(path);
@@ -233,7 +236,11 @@ impl App {
             }
             _ => {}
         }
-        if state.export_dialog.is_some()
+        #[cfg(not(target_arch = "wasm32"))]
+        let export_dialog_open = state.export_dialog.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let export_dialog_open = false;
+        if export_dialog_open
             && matches!(
                 &event,
                 WindowEvent::KeyboardInput { .. }
@@ -313,10 +320,12 @@ impl App {
                             state.set_camera_view(view);
                             true
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
                         "e" | "E" if shift => {
                             state.export_mesh_as();
                             true
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
                         "e" | "E" if !shift => {
                             state.export_mesh();
                             true
@@ -329,6 +338,7 @@ impl App {
                             state.launch_scene_dialog(egui_layer::WelcomeAction::New);
                             true
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
                         "p" | "P" if !shift => {
                             state.capture_viewport_to_clipboard();
                             true

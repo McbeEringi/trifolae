@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+use std::time;
+
 mod app;
 mod camera;
 mod capture;

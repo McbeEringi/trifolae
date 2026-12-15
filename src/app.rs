@@ -1,18 +1,18 @@
 mod camera_controls;
 mod event_loop;
+#[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod scene_files;
 mod touch;
 mod viewport;
 mod window_events;
 
+use crate::time::{Duration, Instant};
 use touch::TouchGesture;
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::PathBuf,
     sync::{Arc, atomic::AtomicU32},
-    time::{Duration, Instant},
 };
 
 #[cfg(target_os = "linux")]
@@ -27,8 +27,11 @@ use crate::platform::linux::desktop_theme;
 use crate::platform::windows::precision_touchpad as windows_ptp;
 use crate::{
     camera::{Camera, CameraView, REFERENCE_CUBE_SIZE_MM},
-    egui_layer, io, mesh, rhai_scene, scene, shader, wgpu_layer, wgpu_util,
+    egui_layer, io, rhai_scene, scene, shader, wgpu_layer, wgpu_util,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use {crate::mesh, std::path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum CameraKey {
@@ -46,7 +49,7 @@ enum CameraKey {
     ZoomOut,
 }
 
-struct State {
+pub(crate) struct State {
     // Drop UI/clipboard handles first, then GPU resources, and keep the window alive
     // until after the surface has been released.
     egui_winit: egui_winit::State,
@@ -66,15 +69,21 @@ struct State {
     queue: wgpu::Queue,
     device: wgpu::Device,
     config: wgpu::SurfaceConfiguration,
+    render_format: wgpu::TextureFormat,
     logs: VecDeque<String>,
     scene_view_height: u32,
     scene_input: io::SceneInput,
+    #[cfg(target_arch = "wasm32")]
+    web_fit_pending: bool,
     welcome_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     file_drop_hovered: bool,
     file_dialog_busy: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     export_busy: bool,
     export_progress: Option<Arc<AtomicU32>>,
     export_progress_percent: u32,
+    #[cfg(not(target_arch = "wasm32"))]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     scene: scene::Scene,
     current_functions: String,
@@ -114,10 +123,15 @@ struct State {
     preview_valid: bool,
     full_resolution_valid: bool,
     quality_fade_started: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
     capture_pending: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     export_options: mesh::ExportOptions,
+    #[cfg(not(target_arch = "wasm32"))]
     export_dialog: Option<egui_layer::ExportDialog>,
+    #[cfg(not(target_arch = "wasm32"))]
     export_path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
     scene_input_revision: u64,
     next_frame_at: Instant,
     fps_refresh_only: bool,
@@ -148,10 +162,14 @@ impl State {
         window: Arc<Window>,
         scene_input: io::SceneInput,
         startup_error: Option<String>,
+        #[cfg(not(target_arch = "wasm32"))]
         event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let size = window.inner_size();
+        #[cfg(not(target_arch = "wasm32"))]
         let welcome_open = !scene_input.has_document();
+        #[cfg(target_arch = "wasm32")]
+        let welcome_open = false;
         let (scene, initial_scene_error) = match rhai_scene::compile(&scene_input.source().text) {
             Ok(scene) => (scene, None),
             Err(error) => (
@@ -182,7 +200,7 @@ impl State {
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window.clone())
-            .expect("create surface");
+            .map_err(|error| format!("描画先を作成できません: {error}"))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -190,16 +208,26 @@ impl State {
                 ..Default::default()
             })
             .await
-            .expect("no compatible GPU adapter found");
+            .map_err(|error| format!("互換性のある GPU を取得できません: {error}"))?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
-            .expect("create GPU device");
+            .map_err(|error| format!("GPU デバイスを作成できません: {error}"))?;
 
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .expect("surface is not supported by this adapter");
+            .ok_or_else(|| "GPU が描画先をサポートしていません".to_owned())?;
         config.present_mode = wgpu::PresentMode::Fifo;
+        let render_format = config.format;
+        #[cfg(target_arch = "wasm32")]
+        let render_format = {
+            // WebGPU configures a linear canvas format and uses an sRGB view for rendering.
+            let srgb = render_format.add_srgb_suffix();
+            config.view_formats.push(srgb);
+            srgb
+        };
+        #[cfg(target_arch = "wasm32")]
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &config);
 
         let (glyph_texture, glyph_view, glyph_sampler) =
@@ -269,7 +297,7 @@ impl State {
             ],
         });
         let (present_bind_group_layout, present_pipeline) =
-            wgpu_layer::create_present_pipeline(&device, config.format);
+            wgpu_layer::create_present_pipeline(&device, render_format);
         let frame_targets = wgpu_layer::SceneFrameTargets::new(
             &device,
             &queue,
@@ -277,7 +305,7 @@ impl State {
             initial_scene_view_height,
             config.width,
             initial_scene_view_height,
-            config.format,
+            render_format,
             &layout,
             &present_bind_group_layout,
             &resolution,
@@ -292,7 +320,7 @@ impl State {
         let shader_source =
             shader::compose(&scene_function, &scene_function).expect("compose WESL shader");
         let pipeline =
-            wgpu_layer::create_pipeline(&device, config.format, &pipeline_layout, &shader_source);
+            wgpu_layer::create_pipeline(&device, render_format, &pipeline_layout, &shader_source);
         let egui_ctx = egui::Context::default();
         // Wayland may not report a system theme; prefer a usable light default there.
         egui_ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
@@ -307,12 +335,17 @@ impl State {
         );
         let egui_renderer = egui_wgpu::Renderer::new(
             &device,
-            config.format,
+            render_format,
             egui_wgpu::RendererOptions::default(),
         );
 
+        #[cfg(target_arch = "wasm32")]
+        if let Some(error) = validation.pop().await {
+            return Err(format!("WebGPU の初期化に失敗しました: {error}"));
+        }
+
         // Keep the bind group alive by storing it with the pipeline's resources.
-        Self {
+        Ok(Self {
             egui_winit,
             egui_renderer,
             egui_ctx,
@@ -330,15 +363,21 @@ impl State {
             queue,
             device,
             config,
+            render_format,
             logs,
             scene_view_height: initial_scene_view_height,
             scene_input,
+            #[cfg(target_arch = "wasm32")]
+            web_fit_pending: false,
             welcome_open,
+            #[cfg(not(target_arch = "wasm32"))]
             file_drop_hovered: false,
             file_dialog_busy: false,
+            #[cfg(not(target_arch = "wasm32"))]
             export_busy: false,
             export_progress: None,
             export_progress_percent: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             event_loop_proxy,
             scene,
             current_functions: scene_function,
@@ -378,10 +417,15 @@ impl State {
             preview_valid: false,
             full_resolution_valid: false,
             quality_fade_started: None,
+            #[cfg(not(target_arch = "wasm32"))]
             capture_pending: false,
+            #[cfg(not(target_arch = "wasm32"))]
             export_options: mesh::ExportOptions::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             export_dialog: None,
+            #[cfg(not(target_arch = "wasm32"))]
             export_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
             scene_input_revision: 0,
             next_frame_at: Instant::now(),
             fps_refresh_only: false,
@@ -398,7 +442,7 @@ impl State {
             macos_trackpad_scroll_active: false,
             #[cfg(target_os = "macos")]
             macos_trackpad_native_momentum: false,
-        }
+        })
     }
 
     fn push_log(&mut self, message: &str) {
@@ -410,8 +454,17 @@ impl State {
 }
 
 pub(crate) enum UserEvent {
+    #[cfg(target_arch = "wasm32")]
+    WebReady(Result<Box<State>, String>),
+    #[cfg(target_arch = "wasm32")]
+    WebFit,
+    #[cfg(target_arch = "wasm32")]
+    WebSceneChanged { input: io::SceneInput, fit: bool },
+    #[cfg(not(target_arch = "wasm32"))]
     SceneDialogFinished(Result<Option<io::SceneInput>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     ExportPathChosen(Option<PathBuf>),
+    #[cfg(not(target_arch = "wasm32"))]
     MeshExportFinished {
         path: PathBuf,
         options: mesh::ExportOptions,
@@ -431,11 +484,18 @@ pub(crate) enum UserEvent {
 }
 
 struct App {
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<web_sys::HtmlCanvasElement>,
+    #[cfg(target_arch = "wasm32")]
+    pending_web_scene: Option<(io::SceneInput, bool)>,
     state: Option<State>,
     scene_input: Option<io::SceneInput>,
     startup_error: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     startup_editor_path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
     dropped_scene_candidates: Vec<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_external_open_files: Vec<PathBuf>,
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     #[cfg(target_os = "linux")]
@@ -448,6 +508,7 @@ struct App {
     _open_files_handler: platform::macos::open_files::OpenFilesHandler,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run(scene_arg: Option<PathBuf>) {
     let (scene_input, startup_error, startup_editor_path) = match scene_arg {
         Some(path) => match io::open_scene(path.clone()) {
@@ -490,4 +551,25 @@ pub(crate) fn run(scene_arg: Option<PathBuf>) {
         _open_files_handler: open_files_handler,
     };
     event_loop.run_app(&mut app).expect("run application");
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn run_web(
+    canvas: web_sys::HtmlCanvasElement,
+    scene_input: io::SceneInput,
+) -> Result<winit::event_loop::EventLoopProxy<UserEvent>, String> {
+    use winit::platform::web::EventLoopExtWebSys;
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|error| format!("イベントループを作成できません: {error}"))?;
+    let proxy = event_loop.create_proxy();
+    event_loop.spawn_app(App {
+        canvas: Some(canvas),
+        pending_web_scene: None,
+        state: None,
+        scene_input: Some(scene_input),
+        startup_error: None,
+        event_loop_proxy: proxy.clone(),
+    });
+    Ok(proxy)
 }

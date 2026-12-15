@@ -1,4 +1,3 @@
-import { createPreview } from "./preview.js";
 import { rhaiParser } from "./rhai-language.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 
@@ -14,14 +13,11 @@ const fitButton = element("fit");
 const status = text => { element("status").textContent = text; };
 const storageStatus = text => { element("storage").textContent = text; };
 
-let preview;
-let previewError;
+let engine;
+let viewportStarted = false;
 let editor;
-let compiler;
 let timer;
 let revision = 0;
-let busy = false;
-let currentShader;
 let fitOnNextScene = true;
 let saving = Promise.resolve();
 const scenes = new Map();
@@ -37,66 +33,23 @@ const setText = value => {
   }
 };
 
-function compile(text) {
-  compiler ??= new Worker(new URL("./compiler-worker.js", import.meta.url), { type: "module" });
-  const worker = compiler;
-  return new Promise((resolve, reject) => {
-    const fail = message => {
-      clearTimeout(timeout);
-      worker.terminate();
-      compiler = undefined;
-      reject(new Error(message));
-    };
-    const timeout = setTimeout(() => fail("シーンのコンパイルがタイムアウトしました。"), 15000);
-    worker.onmessage = ({ data }) => {
-      clearTimeout(timeout);
-      if (data.error) reject(new Error(data.error));
-      else resolve(data);
-    };
-    worker.onerror = event => fail(event.message || "Wasm の読み込みに失敗しました。");
-    worker.postMessage(text);
-  });
-}
-
-async function updatePreview() {
-  if (busy) return;
-  busy = true;
-  const requested = revision;
-  status("シーンをコンパイル中…");
-  try {
-    const { shader, bounds } = await compile(text());
-    if (requested !== revision) return;
-    currentShader = shader;
-    shaderButton.disabled = false;
-    if (preview && !previewError) {
-      const pipeline = await preview.prepare(shader);
-      if (requested !== revision || previewError) return;
-      preview.show(pipeline, bounds, fitOnNextScene);
-      fitOnNextScene = false;
-      fitButton.disabled = false;
-      status("ドラッグで回転、2本指ドラッグでパン、ピンチまたはスクロールで拡大・縮小");
-    } else {
-      status(previewError ?? "WebGPU を初期化中…");
-    }
-  } catch (error) {
-    if (requested === revision) status(error.message);
-  } finally {
-    busy = false;
-    if (requested !== revision) scheduleCompile();
-  }
-}
-
-function scheduleCompile() {
+function schedulePreview() {
   clearTimeout(timer);
-  timer = setTimeout(updatePreview, 250);
+  timer = setTimeout(() => {
+    if (!viewportStarted) return;
+    try {
+      engine.update_scene(activeScene.name, text(), fitOnNextScene);
+      fitOnNextScene = false;
+    } catch (error) {
+      status(String(error));
+    }
+  }, 250);
 }
 
 function changeDocument() {
   if (replacing) return;
   revision += 1;
-  currentShader = undefined;
-  shaderButton.disabled = true;
-  scheduleCompile();
+  schedulePreview();
   activeScene.source = text();
   queueSave();
 }
@@ -207,18 +160,60 @@ element("file").onchange = async ({ target }) => {
 };
 element("save").onclick = () => download(activeScene.name, text());
 shaderButton.onclick = () => {
-  if (currentShader) download(activeScene.name.replace(/\.rhai$/i, "") + ".wgsl", currentShader);
+  try {
+    const scene = engine.compile(text());
+    try {
+      download(activeScene.name.replace(/\.rhai$/i, "") + ".wgsl", scene.take_shader());
+    } finally {
+      scene.free();
+    }
+  } catch (error) {
+    status(String(error));
+  }
 };
-fitButton.onclick = () => preview.fit();
+fitButton.onclick = () => engine.fit_viewport();
 
 status("WebGPU を初期化中…");
 try {
-  preview = await createPreview(element("view"), message => {
-    previewError = message;
-    fitButton.disabled = true;
-    status(message);
+  const wasm = await import("./wasm/trifolae_web_engine.js");
+  const [, fontBytes] = await Promise.all([
+    wasm.default(),
+    fetch(new URL("./fonts/ZenMaruGothic-Regular.ttf", import.meta.url))
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.arrayBuffer();
+      })
+      .then(buffer => new Uint8Array(buffer))
+      .catch(error => {
+        console.warn("日本語フォントを読み込めません", error);
+        return new Uint8Array();
+      }),
+  ]);
+  engine = wasm;
+  shaderButton.disabled = false;
+  viewportStarted = true;
+  wasm.start_viewport(element("view"), activeScene.name, text(), fontBytes, (event, message) => {
+    switch (event) {
+      case "ready":
+        status("");
+        fitButton.disabled = false;
+        break;
+      case "error":
+        viewportStarted = false;
+        status(message);
+        fitButton.disabled = true;
+        break;
+      case "new":
+        element("new").click();
+        break;
+      case "open":
+        element("open").click();
+        break;
+    }
   });
+  clearTimeout(timer);
+  fitOnNextScene = false;
 } catch (error) {
-  previewError = error.message;
+  viewportStarted = false;
+  status(String(error));
 }
-scheduleCompile();
