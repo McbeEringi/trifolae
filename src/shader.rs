@@ -5,6 +5,21 @@ const SDF_IMPORT: &str = "import package::sdf_utils::{smooth_min, smooth_max, sp
     sd_edge_round_box3, sd_round_cylinder_z, sd_capped_cone_z, sd_torus_arc_z, sd_torus_knot, \
     sd_line3, sd_extrude2, rotate_xyz_inverse, bend_point, bend_point2};";
 
+const SDF_OPS_IMPORT: &str = "import package::sdf_ops::{translate_point2, translate_point3, \
+    rotate_point2_inverse, scale_point2, scale_point3, matrix_point2, matrix_point3, revolve_point, \
+    elongate_local2, elongate_local3, elongate_point2, elongate_point3, elongate_distance2, \
+    elongate_distance3, scale_distance, offset_distance, shell_distance, subtract_distance, \
+    union_material_weight, intersection_material_weight, set_material_color, set_material_opacity};";
+
+fn add_sdf_modules(resolver: &mut VirtualResolver) {
+    for (name, source) in [
+        ("package::sdf_utils", include_str!("shaders/sdf_utils.wesl")),
+        ("package::sdf_ops", include_str!("shaders/sdf_ops.wesl")),
+    ] {
+        resolver.add_module(name.parse().expect("valid SDF module path"), source.into());
+    }
+}
+
 pub fn compose(from: &str, to: &str) -> Result<String, String> {
     let scene_module = if from == to {
         // The first frame and the settled morph pipeline use the same scene for
@@ -33,14 +48,9 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
         "package::render::scene"
             .parse()
             .expect("valid WESL module path"),
-        format!("{SDF_IMPORT}\n{scene_module}").into(),
+        format!("{SDF_IMPORT}\n{SDF_OPS_IMPORT}\n{scene_module}").into(),
     );
-    resolver.add_module(
-        "package::sdf_utils"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/sdf_utils.wesl").into(),
-    );
+    add_sdf_modules(&mut resolver);
     resolver.add_module(
         "package::render::grid"
             .parse()
@@ -106,14 +116,9 @@ pub fn mesh_evaluator(scene_functions: &str) -> Result<String, String> {
         "package::mesh::scene"
             .parse()
             .expect("valid WESL module path"),
-        format!("{SDF_IMPORT}\n{scene_module}").into(),
+        format!("{SDF_IMPORT}\n{SDF_OPS_IMPORT}\n{scene_module}").into(),
     );
-    resolver.add_module(
-        "package::sdf_utils"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/sdf_utils.wesl").into(),
-    );
+    add_sdf_modules(&mut resolver);
 
     Compiler::new_with_resolver(
         CompileOptions {

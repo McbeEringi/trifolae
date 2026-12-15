@@ -231,13 +231,9 @@ impl Scene {
     }
 
     pub fn wgsl(&self) -> String {
-        format!(
-            "fn scene_sdf(p: vec3<f32>) -> f32 {{\n    return {};\n}}\n\
-             fn scene_material(p: vec3<f32>) -> vec4<f32> {{\n    return {};\n}}",
-            self.shape.wgsl(),
-            self.shape.material_wgsl()
-        )
+        wgsl::emit_scene(&self.shape)
     }
+
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         self.shape.bounds()
     }

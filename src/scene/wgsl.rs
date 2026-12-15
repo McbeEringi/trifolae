@@ -1,608 +1,553 @@
+use std::{fmt, fmt::Write};
+
 use super::{Material, Shape, Shape2};
 
-impl Shape2 {
-    fn wgsl_at(&self, p: &str) -> String {
+#[derive(Clone)]
+enum Value {
+    Inline(String),
+    Local(usize),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Circle { radius } => format!("sd_circle2(({p}), {})", f(*radius)),
-            Self::Pie { radius, angle } => {
-                format!("sd_pie2(({p}), {}, {})", f(*radius), f(*angle))
-            }
-            Self::Rect { half_size, radii } => format!(
-                "sd_rect2(({p}), {}, {})",
-                vec2_wgsl(*half_size),
-                vec4_wgsl(*radii)
-            ),
-            Self::Polygon { points } => {
-                let mut values = points
-                    .iter()
-                    .map(|point| vec2_wgsl(*point))
-                    .collect::<Vec<_>>();
-                values.resize(32, vec2_wgsl([0.0; 2]));
-                format!(
-                    "sd_polygon2(({p}), array<vec2<f32>, 32>({}), {}u)",
-                    values.join(", "),
-                    points.len()
-                )
-            }
-            Self::Line { a, b, radii } => format!(
-                "sd_line2(({p}), {}, {}, {})",
-                vec2_wgsl(*a),
-                vec2_wgsl(*b),
-                vec2_wgsl(*radii)
-            ),
-            Self::Arc { radius, angle } => {
-                format!("sd_arc2(({p}), {}, {})", f(*radius), f(*angle))
-            }
-            Self::Offset { amount, shape } => format!("({} - {})", shape.wgsl_at(p), f(*amount)),
-            Self::Shell { thickness, shape } => {
-                format!("(abs({}) - {})", shape.wgsl_at(p), f(*thickness * 0.5))
-            }
-            Self::Translate { offset, shape } => {
-                shape.wgsl_at(&format!("(({p}) - {})", vec2_wgsl(*offset)))
-            }
-            Self::Scale { factor, shape } => format!(
-                "({} * {})",
-                f(factor[0].abs().min(factor[1].abs())),
-                shape.wgsl_at(&format!("(({p}) / {})", vec2_wgsl(*factor)))
-            ),
-            Self::Rotate { radians, shape } => shape.wgsl_at(&rotate_point2_wgsl(p, *radians)),
-            Self::Matrix {
-                inverse,
-                distance_scale,
-                shape,
-                ..
-            } => format!(
-                "({} * {})",
-                f(*distance_scale),
-                shape.wgsl_at(&matrix_point2_wgsl(*inverse, p))
-            ),
-            Self::SmoothUnion { k, shapes } => fold_wgsl2(shapes, p, *k, "smooth_min"),
-            Self::SmoothIntersection { k, shapes } => fold_wgsl2(shapes, p, *k, "smooth_max"),
-            Self::SmoothDifference { k, shapes } => {
-                let mut iter = shapes.iter();
-                let mut result = iter
-                    .next()
-                    .map_or_else(|| "1.0e20".to_owned(), |s| s.wgsl_at(p));
-                for shape in iter {
-                    result = format!("smooth_max({}, -({}), {})", result, shape.wgsl_at(p), f(*k));
-                }
-                result
-            }
-            Self::Bend {
-                amount,
-                distance_scale,
-                shape,
-            } => format!(
-                "({} * {})",
-                f(*distance_scale),
-                shape.wgsl_at(&format!("bend_point2(({p}), {})", vec2_wgsl(*amount)))
-            ),
-            Self::Elongate { half_length, shape } => {
-                let q = format!("(abs(({p})) - {})", vec2_wgsl(*half_length));
-                let point = elongate_point2_wgsl(p, *half_length);
-                format!(
-                    "({} + min(max(({}).x, ({}).y), 0.0))",
-                    shape.wgsl_at(&point),
-                    q,
-                    q
-                )
-            }
-            Self::MaterialColor { shape, .. } | Self::MaterialOpacity { shape, .. } => {
-                shape.wgsl_at(p)
-            }
-            Self::Morph { a, b, x } => {
-                format!("mix({}, {}, {})", a.wgsl_at(p), b.wgsl_at(p), f(*x))
-            }
-        }
-    }
-    fn material_wgsl_at(&self, p: &str) -> String {
-        match self {
-            Self::Circle { .. }
-            | Self::Pie { .. }
-            | Self::Rect { .. }
-            | Self::Polygon { .. }
-            | Self::Line { .. }
-            | Self::Arc { .. } => material_wgsl(Material::default()),
-            Self::Translate { offset, shape } => {
-                shape.material_wgsl_at(&format!("(({p}) - {})", vec2_wgsl(*offset)))
-            }
-            Self::Scale { factor, shape } => {
-                shape.material_wgsl_at(&format!("(({p}) / {})", vec2_wgsl(*factor)))
-            }
-            Self::Rotate { radians, shape } => {
-                shape.material_wgsl_at(&rotate_point2_wgsl(p, *radians))
-            }
-            Self::Matrix { inverse, shape, .. } => {
-                shape.material_wgsl_at(&matrix_point2_wgsl(*inverse, p))
-            }
-            Self::Bend { amount, shape, .. } => {
-                shape.material_wgsl_at(&format!("bend_point2(({p}), {})", vec2_wgsl(*amount)))
-            }
-            Self::Elongate { half_length, shape } => {
-                shape.material_wgsl_at(&elongate_point2_wgsl(p, *half_length))
-            }
-            Self::Offset { shape, .. } | Self::Shell { shape, .. } => shape.material_wgsl_at(p),
-            Self::MaterialColor { color, shape } => color_wgsl(*color, shape.material_wgsl_at(p)),
-            Self::MaterialOpacity { opacity, shape } => {
-                opacity_wgsl(*opacity, shape.material_wgsl_at(p))
-            }
-            Self::Morph { a, b, x } => {
-                mix_material_wgsl(a.material_wgsl_at(p), b.material_wgsl_at(p), *x)
-            }
-            Self::SmoothDifference { shapes, .. } => shapes.first().map_or_else(
-                || material_wgsl(Material::default()),
-                |shape| shape.material_wgsl_at(p),
-            ),
-            Self::SmoothUnion { k, shapes } => fold_material_wgsl(
-                shapes,
-                *k,
-                "smooth_min",
-                |s| s.wgsl_at(p),
-                |s| s.material_wgsl_at(p),
-            ),
-            Self::SmoothIntersection { k, shapes } => fold_material_wgsl(
-                shapes,
-                *k,
-                "smooth_max",
-                |s| s.wgsl_at(p),
-                |s| s.material_wgsl_at(p),
-            ),
+            Self::Inline(value) => out.write_str(value),
+            Self::Local(index) => write!(out, "v{index}"),
         }
     }
 }
 
-impl Shape {
-    pub(super) fn wgsl(&self) -> String {
-        self.wgsl_at("p")
+impl From<f32> for Value {
+    fn from(value: f32) -> Self {
+        Self::Inline(float(value))
+    }
+}
+
+impl<const N: usize> From<[f32; N]> for Value {
+    fn from(value: [f32; N]) -> Self {
+        let components = value.map(float).join(", ");
+        Self::Inline(format!("vec{N}<f32>({components})"))
+    }
+}
+
+macro_rules! call {
+    ($block:expr, $function:literal, $($arg:expr),+ $(,)?) => {
+        $block.call($function, &[$(Value::from($arg)),+])
+    };
+}
+
+struct Binding {
+    expression: String,
+    dependencies: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Block {
+    bindings: Vec<Binding>,
+}
+
+impl Block {
+    fn bind(&mut self, expression: String, inputs: &[Value]) -> Value {
+        let index = self.bindings.len();
+        let dependencies = inputs
+            .iter()
+            .filter_map(|value| match value {
+                Value::Inline(_) => None,
+                Value::Local(index) => Some(*index),
+            })
+            .collect();
+        self.bindings.push(Binding {
+            expression,
+            dependencies,
+        });
+        Value::Local(index)
     }
 
-    fn wgsl_at(&self, p: &str) -> String {
-        match self {
-            Shape::Sphere { center, radius, .. } => {
-                format!("sphere(({p}), {}, {})", vec3_wgsl(*center), f(*radius))
+    fn call(&mut self, function: &str, args: &[Value]) -> Value {
+        let mut expression = format!("{function}(");
+        for (i, arg) in args.iter().enumerate() {
+            if i != 0 {
+                expression.push_str(", ");
             }
-            Shape::Box {
+            write!(expression, "{arg}").unwrap();
+        }
+        expression.push(')');
+        self.bind(expression, args)
+    }
+
+    fn emit(&self, wgsl: &mut String, name: &str, ty: &str, result: Value) {
+        // Each entry point emits only the locals it needs. The material entry
+        // point can share distance temporaries without evaluating unused SDFs.
+        let mut used = vec![false; self.bindings.len()];
+        if let Value::Local(result) = &result {
+            used[*result] = true;
+        }
+        for (index, binding) in self.bindings.iter().enumerate().rev() {
+            if used[index] {
+                for &dependency in &binding.dependencies {
+                    used[dependency] = true;
+                }
+            }
+        }
+
+        writeln!(wgsl, "fn {name}(p: vec3<f32>) -> {ty} {{").unwrap();
+        for (index, binding) in self.bindings.iter().enumerate() {
+            if used[index] {
+                writeln!(wgsl, "    let v{index} = {};", binding.expression).unwrap();
+            }
+        }
+        writeln!(wgsl, "    return {result};\n}}").unwrap();
+    }
+
+    fn shape3(&mut self, shape: &Shape, p: Value) -> Sample {
+        use Shape::*;
+        match shape {
+            Sphere {
                 center,
-                half_size,
-                edges: Some(edges),
-                ..
-            } => format!(
-                "sd_edge_round_box3(({p}) - {}, {}, {}, {}, {})",
-                vec3_wgsl(*center),
-                vec3_wgsl(*half_size),
-                vec4_wgsl(edges[0]),
-                vec4_wgsl(edges[1]),
-                vec4_wgsl(edges[2])
-            ),
-            Shape::Box {
+                radius,
+                material,
+            } => {
+                let d = call!(self, "sphere", p, *center, *radius);
+                Sample::new(d, *material)
+            }
+            Box {
                 center,
                 half_size,
                 rounding,
-                ..
-            } if *rounding == 0.0 => {
-                format!(
-                    "sd_box(({p}), {}, {})",
-                    vec3_wgsl(*center),
-                    vec3_wgsl(*half_size)
-                )
+                edges,
+                material,
+            } => {
+                let d = if let Some([rx, ry, rz]) = edges {
+                    let q = call!(self, "translate_point3", p, *center);
+                    call!(self, "sd_edge_round_box3", q, *half_size, *rx, *ry, *rz)
+                } else if *rounding == 0.0 {
+                    call!(self, "sd_box", p, *center, *half_size)
+                } else {
+                    let q = call!(self, "translate_point3", p, *center);
+                    call!(self, "sd_round_box3", q, *half_size, *rounding)
+                };
+                Sample::new(d, *material)
             }
-            Shape::Box {
-                center,
-                half_size,
-                rounding,
-                ..
-            } => format!(
-                "sd_round_box3(({p}) - {}, {}, {})",
-                vec3_wgsl(*center),
-                vec3_wgsl(*half_size),
-                f(*rounding)
-            ),
-            Shape::Cylinder {
+            Cylinder {
                 center,
                 radius,
                 height,
                 rounding,
-                ..
-            } if *rounding == 0.0 => format!(
-                "sd_cylinder_z((({p}) - {}), {}, {})",
-                vec3_wgsl(*center),
-                f(*radius),
-                f(*height * 0.5)
-            ),
-            Shape::Cylinder {
-                center,
-                radius,
-                height,
-                rounding,
-                ..
-            } => format!(
-                "sd_round_cylinder_z((({p}) - {}), {}, {}, {})",
-                vec3_wgsl(*center),
-                f(*radius),
-                f(*height * 0.5),
-                f(*rounding)
-            ),
-            Shape::Cone {
+                material,
+            } => {
+                let q = call!(self, "translate_point3", p, *center);
+                let d = if *rounding == 0.0 {
+                    call!(self, "sd_cylinder_z", q, *radius, *height * 0.5)
+                } else {
+                    call!(
+                        self,
+                        "sd_round_cylinder_z",
+                        q,
+                        *radius,
+                        *height * 0.5,
+                        *rounding
+                    )
+                };
+                Sample::new(d, *material)
+            }
+            Cone {
                 center,
                 bottom_radius,
                 top_radius,
                 height,
-                ..
-            } => format!(
-                "sd_capped_cone_z((({p}) - {}), {}, {}, {})",
-                vec3_wgsl(*center),
-                f(*bottom_radius),
-                f(*top_radius),
-                f(*height * 0.5)
-            ),
-            Shape::Torus {
+                material,
+            } => {
+                let q = call!(self, "translate_point3", p, *center);
+                let d = call!(
+                    self,
+                    "sd_capped_cone_z",
+                    q,
+                    *bottom_radius,
+                    *top_radius,
+                    *height * 0.5
+                );
+                Sample::new(d, *material)
+            }
+            Torus {
                 center,
                 radius,
                 angle,
-                ..
-            } => format!(
-                "sd_torus_arc_z((({p}) - {}), {}, {})",
-                vec3_wgsl(*center),
-                f(*radius),
-                f(*angle)
-            ),
-            Shape::TorusKnot {
+                material,
+            } => {
+                let q = call!(self, "translate_point3", p, *center);
+                let d = call!(self, "sd_torus_arc_z", q, *radius, *angle);
+                Sample::new(d, *material)
+            }
+            TorusKnot {
                 major_radius,
                 minor_radius,
                 winding,
-                ..
-            } => format!(
-                "sd_torus_knot(({p}), {}, {}, vec2<i32>({}, {}))",
-                f(*major_radius),
-                f(*minor_radius),
-                winding[0],
-                winding[1]
-            ),
-            Shape::Line { a, b, radii, .. } => format!(
-                "sd_line3(({p}), {}, {}, {})",
-                vec3_wgsl(*a),
-                vec3_wgsl(*b),
-                vec2_wgsl(*radii)
-            ),
-            Shape::Extrude2 {
+                material,
+            } => {
+                let pq = Value::Inline(format!("vec2<i32>({}, {})", winding[0], winding[1]));
+                let d = call!(self, "sd_torus_knot", p, *major_radius, *minor_radius, pq);
+                Sample::new(d, *material)
+            }
+            Line {
+                a,
+                b,
+                radii,
+                material,
+            } => {
+                let d = call!(self, "sd_line3", p, *a, *b, *radii);
+                Sample::new(d, *material)
+            }
+            Extrude2 {
                 profile,
                 half_depth,
-                ..
-            } => format!(
-                "sd_extrude2({}, ({p}).z, {})",
-                profile.wgsl_at(&format!("({p}).xy")),
-                f(*half_depth)
-            ),
-            Shape::Revolve2 {
+            } => {
+                let q = self.bind(format!("{p}.xy"), std::slice::from_ref(&p));
+                let z = self.bind(format!("{p}.z"), &[p]);
+                let mut sample = self.shape2(profile, q);
+                sample.distance = call!(self, "sd_extrude2", sample.distance, z, *half_depth);
+                sample
+            }
+            Revolve2 {
                 profile,
                 radial_offset,
-                ..
-            } => profile.wgsl_at(&revolve_point_wgsl(p, *radial_offset)),
-            Shape::Matrix {
+            } => {
+                let q = call!(self, "revolve_point", p, *radial_offset);
+                self.shape2(profile, q)
+            }
+            Translate { offset, shape } => {
+                let q = call!(self, "translate_point3", p, *offset);
+                self.shape3(shape, q)
+            }
+            Rotate { degrees, shape } => {
+                let q = call!(self, "rotate_xyz_inverse", p, *degrees);
+                self.shape3(shape, q)
+            }
+            Scale { factor, shape } => {
+                let q = call!(self, "scale_point3", p, *factor);
+                let sample = self.shape3(shape, q);
+                self.scale_distance(sample, min_scale(*factor))
+            }
+            Matrix {
                 inverse,
                 distance_scale,
                 shape,
                 ..
-            } => format!(
-                "({} * {})",
-                f(*distance_scale),
-                shape.wgsl_at(&matrix_point_wgsl(*inverse, p))
-            ),
-            Shape::Bend {
+            } => {
+                let q = call!(self, "matrix_point3", p, inverse[0], inverse[1], inverse[2]);
+                let sample = self.shape3(shape, q);
+                self.scale_distance(sample, *distance_scale)
+            }
+            Bend {
                 amount,
                 distance_scale,
                 shape,
-            } => format!(
-                "({} * {})",
-                f(*distance_scale),
-                shape.wgsl_at(&bend_point_wgsl(p, *amount))
-            ),
-            Shape::Elongate { half_length, shape } => {
-                let q = format!("(abs(({p})) - {})", vec3_wgsl(*half_length));
-                let point = format!("(sign(({p})) * max({}, vec3<f32>(0.0)))", q);
-                format!(
-                    "({} + min(max(({}).x, max(({}).y, ({}).z)), 0.0))",
-                    shape.wgsl_at(&point),
-                    q,
-                    q,
-                    q
-                )
+            } => {
+                let q = call!(self, "bend_point", p, *amount);
+                let sample = self.shape3(shape, q);
+                self.scale_distance(sample, *distance_scale)
             }
-            Shape::Morph { a, b, x } => {
-                format!("mix({}, {}, {})", a.wgsl_at(p), b.wgsl_at(p), f(*x))
+            Elongate { half_length, shape } => {
+                let local = call!(self, "elongate_local3", p.clone(), *half_length);
+                let q = call!(self, "elongate_point3", p, local.clone());
+                let mut sample = self.shape3(shape, q);
+                sample.distance = call!(self, "elongate_distance3", sample.distance, local);
+                sample
             }
-            Shape::Translate { offset, shape } => {
-                shape.wgsl_at(&format!("(({p}) - {})", vec3_wgsl(*offset)))
+            Offset { amount, shape } => {
+                let sample = self.shape3(shape, p);
+                self.offset(sample, *amount)
             }
-            Shape::Scale { factor, shape } => {
-                let local = format!("(({p}) / {})", vec3_wgsl(*factor));
-                let min_scale = factor
+            Shell { thickness, shape } => {
+                let sample = self.shape3(shape, p);
+                self.shell(sample, *thickness)
+            }
+            MaterialColor { color, shape } => {
+                let sample = self.shape3(shape, p);
+                self.color(sample, *color)
+            }
+            MaterialOpacity { opacity, shape } => {
+                let sample = self.shape3(shape, p);
+                self.opacity(sample, *opacity)
+            }
+            SmoothUnion { k, shapes } => self.fold(shapes, p, *k, Csg::Union, Self::shape3),
+            SmoothIntersection { k, shapes } => {
+                self.fold(shapes, p, *k, Csg::Intersection, Self::shape3)
+            }
+            SmoothDifference { k, shapes } => {
+                self.fold(shapes, p, *k, Csg::Difference, Self::shape3)
+            }
+            Morph { a, b, x } => {
+                let a = self.shape3(a, p.clone());
+                let b = self.shape3(b, p);
+                self.morph(a, b, *x)
+            }
+        }
+    }
+
+    fn shape2(&mut self, shape: &Shape2, p: Value) -> Sample {
+        use Shape2::*;
+        let d = match shape {
+            Circle { radius } => call!(self, "sd_circle2", p, *radius),
+            Pie { radius, angle } => call!(self, "sd_pie2", p, *radius, *angle),
+            Rect { half_size, radii } => call!(self, "sd_rect2", p, *half_size, *radii),
+            Polygon { points } => {
+                let mut values = points
                     .iter()
-                    .map(|value| value.abs())
-                    .fold(f32::INFINITY, f32::min);
-                format!("({} * {})", f(min_scale), shape.wgsl_at(&local))
+                    .map(|&p| Value::from(p).to_string())
+                    .collect::<Vec<_>>();
+                values.resize(32, "vec2<f32>(0.0)".to_owned());
+                let vertices =
+                    Value::Inline(format!("array<vec2<f32>, 32>({})", values.join(", ")));
+                let count = Value::Inline(format!("{}u", points.len()));
+                call!(self, "sd_polygon2", p, vertices, count)
             }
-            Shape::Rotate { degrees, shape } => shape.wgsl_at(&format!(
-                "rotate_xyz_inverse(({p}), {})",
-                vec3_wgsl(*degrees)
-            )),
-            Shape::Offset { amount, shape } => {
-                format!("({} - {})", shape.wgsl_at(p), f(*amount))
+            Line { a, b, radii } => call!(self, "sd_line2", p, *a, *b, *radii),
+            Arc { radius, angle } => call!(self, "sd_arc2", p, *radius, *angle),
+            Translate { offset, shape } => {
+                let q = call!(self, "translate_point2", p, *offset);
+                return self.shape2(shape, q);
             }
-            Shape::Shell { thickness, shape } => {
-                format!("(abs({}) - {})", shape.wgsl_at(p), f(*thickness * 0.5))
+            Rotate { radians, shape } => {
+                let q = call!(self, "rotate_point2_inverse", p, *radians);
+                return self.shape2(shape, q);
             }
-            Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
-                shape.wgsl_at(p)
+            Scale { factor, shape } => {
+                let q = call!(self, "scale_point2", p, *factor);
+                let sample = self.shape2(shape, q);
+                return self.scale_distance(sample, min_scale(*factor));
             }
-            Shape::SmoothUnion { k, shapes } => fold_wgsl(shapes, p, *k, "smooth_min"),
-            Shape::SmoothIntersection { k, shapes } => fold_wgsl(shapes, p, *k, "smooth_max"),
-            Shape::SmoothDifference { k, shapes } => {
-                let mut shapes = shapes.iter();
-                let mut result = shapes
-                    .next()
-                    .map(|shape| shape.wgsl_at(p))
-                    .unwrap_or_default();
-                for shape in shapes {
-                    result = format!("smooth_max({}, -({}), {})", result, shape.wgsl_at(p), f(*k));
-                }
-                result
+            Matrix {
+                inverse,
+                distance_scale,
+                shape,
+                ..
+            } => {
+                let q = call!(self, "matrix_point2", p, inverse[0], inverse[1]);
+                let sample = self.shape2(shape, q);
+                return self.scale_distance(sample, *distance_scale);
             }
-        }
-    }
-
-    pub(super) fn material_wgsl(&self) -> String {
-        self.material_wgsl_at("p")
-    }
-
-    fn material_wgsl_at(&self, p: &str) -> String {
-        match self {
-            Shape::Sphere { material, .. }
-            | Shape::Box { material, .. }
-            | Shape::Cylinder { material, .. }
-            | Shape::Cone { material, .. }
-            | Shape::Torus { material, .. }
-            | Shape::TorusKnot { material, .. }
-            | Shape::Line { material, .. } => material_wgsl(*material),
-            Shape::Extrude2 { profile, .. } => profile.material_wgsl_at(&format!("({p}).xy")),
-            Shape::Revolve2 {
-                profile,
-                radial_offset,
-            } => profile.material_wgsl_at(&revolve_point_wgsl(p, *radial_offset)),
-            Shape::Translate { offset, shape } => {
-                shape.material_wgsl_at(&format!("(({p}) - {})", vec3_wgsl(*offset)))
+            Bend {
+                amount,
+                distance_scale,
+                shape,
+            } => {
+                let q = call!(self, "bend_point2", p, *amount);
+                let sample = self.shape2(shape, q);
+                return self.scale_distance(sample, *distance_scale);
             }
-            Shape::Scale { factor, shape } => {
-                shape.material_wgsl_at(&format!("(({p}) / {})", vec3_wgsl(*factor)))
+            Elongate { half_length, shape } => {
+                let local = call!(self, "elongate_local2", p.clone(), *half_length);
+                let q = call!(self, "elongate_point2", p, local.clone());
+                let mut sample = self.shape2(shape, q);
+                sample.distance = call!(self, "elongate_distance2", sample.distance, local);
+                return sample;
             }
-            Shape::Rotate { degrees, shape } => shape.material_wgsl_at(&format!(
-                "rotate_xyz_inverse(({p}), {})",
-                vec3_wgsl(*degrees)
-            )),
-            Shape::Matrix { inverse, shape, .. } => {
-                shape.material_wgsl_at(&matrix_point_wgsl(*inverse, p))
+            Offset { amount, shape } => {
+                let sample = self.shape2(shape, p);
+                return self.offset(sample, *amount);
             }
-            Shape::Bend { amount, shape, .. } => {
-                shape.material_wgsl_at(&bend_point_wgsl(p, *amount))
+            Shell { thickness, shape } => {
+                let sample = self.shape2(shape, p);
+                return self.shell(sample, *thickness);
             }
-            Shape::Elongate { half_length, shape } => {
-                shape.material_wgsl_at(&elongate_point_wgsl(p, *half_length))
+            MaterialColor { color, shape } => {
+                let sample = self.shape2(shape, p);
+                return self.color(sample, *color);
             }
-            Shape::Offset { shape, .. } | Shape::Shell { shape, .. } => shape.material_wgsl_at(p),
-            Shape::MaterialColor { color, shape } => color_wgsl(*color, shape.material_wgsl_at(p)),
-            Shape::MaterialOpacity { opacity, shape } => {
-                opacity_wgsl(*opacity, shape.material_wgsl_at(p))
+            MaterialOpacity { opacity, shape } => {
+                let sample = self.shape2(shape, p);
+                return self.opacity(sample, *opacity);
             }
-            Shape::Morph { a, b, x } => {
-                mix_material_wgsl(a.material_wgsl_at(p), b.material_wgsl_at(p), *x)
+            SmoothUnion { k, shapes } => return self.fold(shapes, p, *k, Csg::Union, Self::shape2),
+            SmoothIntersection { k, shapes } => {
+                return self.fold(shapes, p, *k, Csg::Intersection, Self::shape2);
             }
-            Shape::SmoothDifference { shapes, .. } => shapes.first().map_or_else(
-                || material_wgsl(Material::default()),
-                |shape| shape.material_wgsl_at(p),
-            ),
-            Shape::SmoothUnion { k, shapes } => fold_material_wgsl(
-                shapes,
-                *k,
-                "smooth_min",
-                |s| s.wgsl_at(p),
-                |s| s.material_wgsl_at(p),
-            ),
-            Shape::SmoothIntersection { k, shapes } => fold_material_wgsl(
-                shapes,
-                *k,
-                "smooth_max",
-                |s| s.wgsl_at(p),
-                |s| s.material_wgsl_at(p),
-            ),
-        }
-    }
-}
-
-fn color_wgsl(color: [f32; 3], material: String) -> String {
-    format!("vec4<f32>({}, ({material}).a)", vec3_wgsl(color))
-}
-
-fn opacity_wgsl(opacity: f32, material: String) -> String {
-    format!("vec4<f32>(({material}).rgb, {})", f(opacity))
-}
-
-fn mix_material_wgsl(a: String, b: String, x: f32) -> String {
-    if x == 0.0 || a == b {
-        a
-    } else if x == 1.0 {
-        b
-    } else {
-        format!("mix({a}, {b}, {})", f(x))
-    }
-}
-
-fn rotate_point2_wgsl(p: &str, radians: f32) -> String {
-    let angle = f(radians);
-    format!(
-        "vec2<f32>(cos({angle}) * ({p}).x + sin({angle}) * ({p}).y, -sin({angle}) * ({p}).x + cos({angle}) * ({p}).y)"
-    )
-}
-
-fn elongate_point2_wgsl(p: &str, half_length: [f32; 2]) -> String {
-    format!(
-        "(sign(({p})) * max(abs(({p})) - {}, vec2<f32>(0.0)))",
-        vec2_wgsl(half_length)
-    )
-}
-
-fn revolve_point_wgsl(p: &str, radial_offset: f32) -> String {
-    format!(
-        "vec2<f32>(length(({p}).xy) - {}, ({p}).z)",
-        f(radial_offset)
-    )
-}
-
-fn material_wgsl(material: Material) -> String {
-    format!(
-        "vec4<f32>({}, {}, {}, {})",
-        f(material.color[0]),
-        f(material.color[1]),
-        f(material.color[2]),
-        f(material.opacity)
-    )
-}
-
-fn vec3_wgsl(value: [f32; 3]) -> String {
-    format!(
-        "vec3<f32>({}, {}, {})",
-        f(value[0]),
-        f(value[1]),
-        f(value[2])
-    )
-}
-
-fn vec2_wgsl(value: [f32; 2]) -> String {
-    format!("vec2<f32>({}, {})", f(value[0]), f(value[1]))
-}
-
-fn vec4_wgsl(value: [f32; 4]) -> String {
-    format!(
-        "vec4<f32>({}, {}, {}, {})",
-        f(value[0]),
-        f(value[1]),
-        f(value[2]),
-        f(value[3])
-    )
-}
-
-fn fold_wgsl(shapes: &[Shape], p: &str, k: f32, op: &str) -> String {
-    let mut iter = shapes.iter();
-    let mut result = iter
-        .next()
-        .map_or_else(String::new, |shape| shape.wgsl_at(p));
-    for shape in iter {
-        result = format!("{op}({}, {}, {})", result, shape.wgsl_at(p), f(k));
-    }
-    result
-}
-
-fn fold_wgsl2(shapes: &[Shape2], p: &str, k: f32, op: &str) -> String {
-    let mut iter = shapes.iter();
-    let mut result = iter
-        .next()
-        .map_or_else(|| "1.0e20".to_owned(), |shape| shape.wgsl_at(p));
-    for shape in iter {
-        result = format!("{op}({}, {}, {})", result, shape.wgsl_at(p), f(k));
-    }
-    result
-}
-
-fn fold_material_wgsl<S>(
-    shapes: &[S],
-    k: f32,
-    op: &str,
-    distance_at: impl Fn(&S) -> String,
-    material_at: impl Fn(&S) -> String,
-) -> String {
-    let mut materials = shapes
-        .iter()
-        .map(&material_at)
-        .collect::<Vec<_>>()
-        .into_iter();
-    let Some(mut material) = materials.next() else {
-        return material_wgsl(Material::default());
-    };
-    if materials.as_slice().iter().all(|other| *other == material) {
-        return material;
-    }
-    let mut distance = distance_at(&shapes[0]);
-    for (shape, next_material) in shapes[1..].iter().zip(materials) {
-        let next_distance = distance_at(shape);
-        let weight = if op == "smooth_min" {
-            if k <= 0.0 {
-                format!("select(0.0, 1.0, ({next_distance}) < ({distance}))")
-            } else {
-                format!(
-                    "clamp(0.5 + 0.5 * (({distance}) - ({next_distance})) / {}, 0.0, 1.0)",
-                    f(k)
-                )
+            SmoothDifference { k, shapes } => {
+                return self.fold(shapes, p, *k, Csg::Difference, Self::shape2);
             }
-        } else {
-            if k <= 0.0 {
-                format!("select(0.0, 1.0, ({next_distance}) > ({distance}))")
-            } else {
-                format!(
-                    "clamp(0.5 + 0.5 * (({next_distance}) - ({distance})) / {}, 0.0, 1.0)",
-                    f(k)
-                )
+            Morph { a, b, x } => {
+                let a = self.shape2(a, p.clone());
+                let b = self.shape2(b, p);
+                return self.morph(a, b, *x);
             }
         };
-        material = format!("mix({}, {}, {})", material, next_material, weight);
-        distance = format!("{op}({}, {}, {})", distance, next_distance, f(k));
+        Sample::new(d, Material::default())
     }
-    material
+
+    fn scale_distance(&mut self, mut sample: Sample, factor: f32) -> Sample {
+        sample.distance = call!(self, "scale_distance", sample.distance, factor);
+        sample
+    }
+
+    fn offset(&mut self, mut sample: Sample, amount: f32) -> Sample {
+        sample.distance = call!(self, "offset_distance", sample.distance, amount);
+        sample
+    }
+
+    fn shell(&mut self, mut sample: Sample, thickness: f32) -> Sample {
+        sample.distance = call!(self, "shell_distance", sample.distance, thickness * 0.5);
+        sample
+    }
+
+    fn color(&mut self, mut sample: Sample, color: [f32; 3]) -> Sample {
+        sample.material = match sample.material {
+            MaterialValue::Constant(material) => {
+                MaterialValue::Constant(Material { color, ..material })
+            }
+            MaterialValue::Local(value) => {
+                MaterialValue::Local(call!(self, "set_material_color", value, color))
+            }
+        };
+        sample
+    }
+
+    fn opacity(&mut self, mut sample: Sample, opacity: f32) -> Sample {
+        sample.material = match sample.material {
+            MaterialValue::Constant(material) => MaterialValue::Constant(Material {
+                opacity,
+                ..material
+            }),
+            MaterialValue::Local(value) => {
+                MaterialValue::Local(call!(self, "set_material_opacity", value, opacity))
+            }
+        };
+        sample
+    }
+
+    fn morph(&mut self, a: Sample, b: Sample, x: f32) -> Sample {
+        let distance = call!(self, "mix", a.distance, b.distance, x);
+        let material = if x == 0.0 || a.material.same_constant(&b.material) {
+            a.material
+        } else if x == 1.0 {
+            b.material
+        } else {
+            MaterialValue::Local(call!(
+                self,
+                "mix",
+                a.material.value(),
+                b.material.value(),
+                x
+            ))
+        };
+        Sample { distance, material }
+    }
+
+    fn fold<S>(
+        &mut self,
+        shapes: &[S],
+        p: Value,
+        k: f32,
+        op: Csg,
+        lower: fn(&mut Self, &S, Value) -> Sample,
+    ) -> Sample {
+        let Some((first, rest)) = shapes.split_first() else {
+            return Sample::new(1.0e20.into(), Material::default());
+        };
+        let mut acc = lower(self, first, p.clone());
+        for shape in rest {
+            let next = lower(self, shape, p.clone());
+            if let Some(weight_fn) = op.weight_fn()
+                && !acc.material.same_constant(&next.material)
+            {
+                let weight = self.call(
+                    weight_fn,
+                    &[acc.distance.clone(), next.distance.clone(), k.into()],
+                );
+                acc.material = MaterialValue::Local(call!(
+                    self,
+                    "mix",
+                    acc.material.value(),
+                    next.material.value(),
+                    weight
+                ));
+            }
+            acc.distance = self.call(op.distance_fn(), &[acc.distance, next.distance, k.into()]);
+        }
+        acc
+    }
 }
 
-fn matrix_point_wgsl(matrix: [[f32; 4]; 4], p: &str) -> String {
-    let v = format!("vec4<f32>(({p}), 1.0)");
-    let rows = (0..3)
-        .map(|row| {
-            format!(
-                "dot({}, {})",
-                v,
-                vec4_wgsl([
-                    matrix[row][0],
-                    matrix[row][1],
-                    matrix[row][2],
-                    matrix[row][3],
-                ])
-            )
-        })
-        .collect::<Vec<_>>();
-    format!("vec3<f32>({}, {}, {})", rows[0], rows[1], rows[2])
+enum Csg {
+    Union,
+    Intersection,
+    Difference,
 }
 
-fn matrix_point2_wgsl(matrix: [[f32; 3]; 3], p: &str) -> String {
-    let v = format!("vec3<f32>(({p}), 1.0)");
-    let row = |i: usize| {
-        format!(
-            "dot({}, vec3<f32>({}, {}, {}))",
-            v,
-            f(matrix[i][0]),
-            f(matrix[i][1]),
-            f(matrix[i][2])
-        )
-    };
-    format!("vec2<f32>({}, {})", row(0), row(1))
+impl Csg {
+    fn distance_fn(&self) -> &'static str {
+        match self {
+            Self::Union => "smooth_min",
+            Self::Intersection => "smooth_max",
+            Self::Difference => "subtract_distance",
+        }
+    }
+
+    fn weight_fn(&self) -> Option<&'static str> {
+        match self {
+            Self::Union => Some("union_material_weight"),
+            Self::Intersection => Some("intersection_material_weight"),
+            Self::Difference => None,
+        }
+    }
 }
 
-fn bend_point_wgsl(p: &str, amount: [f32; 3]) -> String {
-    format!("bend_point(({p}), {})", vec3_wgsl(amount))
+struct Sample {
+    distance: Value,
+    material: MaterialValue,
 }
 
-fn elongate_point_wgsl(p: &str, half_length: [f32; 3]) -> String {
-    format!(
-        "(sign(({p})) * max(abs(({p})) - {}, vec3<f32>(0.0)))",
-        vec3_wgsl(half_length)
-    )
+impl Sample {
+    fn new(distance: Value, material: Material) -> Self {
+        Self {
+            distance,
+            material: MaterialValue::Constant(material),
+        }
+    }
 }
 
-fn f(value: f32) -> String {
+enum MaterialValue {
+    Constant(Material),
+    Local(Value),
+}
+
+impl MaterialValue {
+    fn same_constant(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Constant(a), Self::Constant(b)) if a.color == b.color && a.opacity == b.opacity)
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Self::Constant(Material {
+                color: [r, g, b],
+                opacity,
+            }) => [r, g, b, opacity].into(),
+            Self::Local(value) => value,
+        }
+    }
+}
+
+pub(super) fn emit_scene(shape: &Shape) -> String {
+    let mut block = Block::default();
+    let sample = block.shape3(shape, Value::Inline("p".to_owned()));
+    let mut wgsl = String::new();
+    block.emit(&mut wgsl, "scene_sdf", "f32", sample.distance);
+    block.emit(
+        &mut wgsl,
+        "scene_material",
+        "vec4<f32>",
+        sample.material.value(),
+    );
+    wgsl
+}
+
+fn min_scale<const N: usize>(factor: [f32; N]) -> f32 {
+    factor
+        .into_iter()
+        .map(f32::abs)
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn float(value: f32) -> String {
     let text = value.to_string();
     if text.contains('.') || text.contains('e') || text.contains('E') {
         text
