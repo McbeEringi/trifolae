@@ -39,7 +39,6 @@ impl State {
                 );
                 self.current_functions = scene_function;
                 self.scene = scene;
-                self.scene_revision = self.scene_revision.wrapping_add(1);
                 self.camera.morph = 0.0;
                 self.morph_started = Instant::now();
                 self.update_camera();
@@ -57,7 +56,8 @@ impl State {
     pub(super) fn install_scene_input(&mut self, scene_input: io::SceneInput) {
         self.scene_input = scene_input;
         self.export_path = None;
-        self.scene_revision = self.scene_revision.wrapping_add(1);
+        self.export_dialog = None;
+        self.scene_input_revision = self.scene_input_revision.wrapping_add(1);
         self.welcome_open = false;
         let message = format!("{}の監視を開始しました", self.scene_input.display_name());
         eprintln!("{message}");

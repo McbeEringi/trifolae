@@ -11,6 +11,39 @@ pub enum ExportFormat {
     Stl,
 }
 
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Obj => "obj",
+            Self::Stl => "stl",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Obj => "OBJ",
+            Self::Stl => "STL (binary)",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExportOptions {
+    pub format: ExportFormat,
+    pub cell_size_mm: f32,
+    pub simplify_mm: f32,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::default(),
+            cell_size_mm: DEFAULT_CELL_SIZE_MM,
+            simplify_mm: DEFAULT_CELL_SIZE_MM * 0.05,
+        }
+    }
+}
+
 pub struct MeshExportSummary {
     pub vertices: usize,
     pub faces: usize,

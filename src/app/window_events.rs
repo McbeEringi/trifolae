@@ -233,6 +233,27 @@ impl App {
             }
             _ => {}
         }
+        if state.export_dialog.is_some()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::CursorMoved { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+                    | WindowEvent::PinchGesture { .. }
+                    | WindowEvent::PanGesture { .. }
+                    | WindowEvent::RotationGesture { .. }
+                    | WindowEvent::DoubleTapGesture { .. }
+            )
+        {
+            if egui_response.repaint {
+                state.redraw_requested = true;
+                state.fps_refresh_only = false;
+                state.window.request_redraw();
+            }
+            return;
+        }
         if let WindowEvent::KeyboardInput { event, .. } = &event {
             if event.state == ElementState::Released {
                 let mut changed = false;

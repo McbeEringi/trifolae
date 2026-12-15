@@ -1,8 +1,12 @@
+mod export_dialog;
+
+pub(crate) use export_dialog::{ExportDialog, ExportDialogAction};
+
 use std::collections::VecDeque;
 
 use crate::{
     camera::{Camera, CameraView},
-    io, mesh,
+    io,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,7 +72,7 @@ pub(crate) struct PanelActions {
     pub(crate) orthographic: Option<bool>,
     pub(crate) show_guides: Option<bool>,
     pub(crate) camera_view: Option<CameraView>,
-    pub(crate) export_format: Option<mesh::ExportFormat>,
+    pub(crate) open_export_dialog: bool,
 }
 
 pub(crate) fn show_log_panel(
@@ -80,7 +84,7 @@ pub(crate) fn show_log_panel(
     logs: &VecDeque<String>,
     camera: Camera,
     show_guides: bool,
-    export_format: crate::mesh::ExportFormat,
+    export_available: bool,
 ) -> (f32, PanelActions) {
     let mut actions = PanelActions::default();
     let panel_fill = ui.visuals().panel_fill;
@@ -89,8 +93,6 @@ pub(crate) fn show_log_panel(
     let mut orthographic = camera.orthographic;
     let mut fps_limit = fps_limit as i32;
     let mut render_resolution_percent = render_resolution_percent as i32;
-    let export_format_before = export_format;
-    let mut export_format = export_format;
     let panel = egui::Panel::bottom("log_panel")
         .resizable(true)
         .default_size(132.0)
@@ -136,26 +138,9 @@ pub(crate) fn show_log_panel(
                     actions.render_resolution_percent = Some(render_resolution_percent as u32);
                 }
                 ui.separator();
-                egui::ComboBox::from_id_salt("export_format")
-                    .selected_text(match export_format {
-                        crate::mesh::ExportFormat::Obj => "OBJ",
-                        crate::mesh::ExportFormat::Stl => "STL (binary)",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut export_format,
-                            crate::mesh::ExportFormat::Stl,
-                            "STL (binary)",
-                        );
-                        ui.selectable_value(
-                            &mut export_format,
-                            crate::mesh::ExportFormat::Obj,
-                            "OBJ",
-                        );
-                    });
-                if export_format != export_format_before {
-                    actions.export_format = Some(export_format);
-                }
+                actions.open_export_dialog = ui
+                    .add_enabled(export_available, egui::Button::new("書き出し…"))
+                    .clicked();
                 actions.reset_camera = ui.button("カメラリセット").clicked();
                 let slider = ui
                     .add_enabled_ui(!orthographic, |ui| {

@@ -144,6 +144,8 @@ impl State {
         let mut scene_height_points = 0.0;
         let mut panel_actions = PanelActions::default();
         let mut welcome_action = None;
+        let mut export_action = None;
+        let export_available = self.can_open_export_dialog();
         let export_progress = self
             .export_progress
             .as_ref()
@@ -158,7 +160,7 @@ impl State {
                 &self.logs,
                 self.camera,
                 self.show_guides,
-                self.export_format,
+                export_available,
             );
             if self.show_guides {
                 panel_actions.camera_view = egui_layer::show_camera_indicator(
@@ -172,7 +174,10 @@ impl State {
                 &mut self.welcome_open,
                 self.file_dialog_busy,
             );
-            if self.file_drop_hovered {
+            if let Some(dialog) = &mut self.export_dialog {
+                export_action = dialog.show(&self.egui_ctx, self.file_dialog_busy);
+            }
+            if self.file_drop_hovered && self.export_dialog.is_none() {
                 egui_layer::show_file_drop_overlay(&self.egui_ctx);
             }
         });
@@ -224,8 +229,11 @@ impl State {
             self.interrupt_keyboard_camera_motion();
             self.set_camera_view(view);
         }
-        if let Some(format) = panel_actions.export_format {
-            self.export_format = format;
+        if panel_actions.open_export_dialog {
+            self.export_mesh_as();
+        }
+        if let Some(action) = export_action {
+            self.handle_export_dialog_action(action);
         }
         let scene_output_height = self.scene_view_height.min(self.config.height).max(1);
         self.egui_winit

@@ -311,39 +311,63 @@ pub fn copy_image_to_clipboard(rgba: &[u8], width: u32, height: u32) -> Result<(
     }
 }
 
-pub fn choose_export_file(
-    input: &SceneInput,
-    extension: &str,
-) -> impl Future<Output = Result<Option<PathBuf>, String>> + Send + 'static {
+pub fn default_export_path(input: &SceneInput, extension: &str) -> PathBuf {
     let stem = input
         .path
-        .as_ref()
-        .and_then(|path| path.file_stem())
-        .unwrap_or(std::ffi::OsStr::new("scene"))
-        .to_string_lossy();
-    let file_name = format!("{stem}.{extension}");
+        .as_deref()
+        .and_then(Path::file_stem)
+        .unwrap_or("scene".as_ref());
+    let mut name = stem.to_os_string();
+    name.push(".");
+    name.push(extension);
+    resolve_export_path(input, Path::new(&name))
+}
+
+pub fn resolve_export_path(input: &SceneInput, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    let scene_dir = input
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""));
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(scene_dir)
+        .join(path)
+}
+
+pub fn export_destination_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Err("保存先にはファイル名を指定してください".into()),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("保存先を確認できません: {error}")),
+    }
+}
+
+pub fn choose_export_file(
+    suggested: &Path,
+    extension: &str,
+) -> impl Future<Output = Option<PathBuf>> + Send + 'static {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title("エクスポート先を選択")
-        .set_file_name(&file_name)
         .add_filter(
             &format!("{} file", extension.to_ascii_uppercase()),
             &[extension],
         );
-    let directory = input
-        .path
-        .as_ref()
-        .and_then(|path| path.parent())
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    if let Some(directory) = directory {
+    if let Some(name) = suggested.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    if let Some(directory) = suggested.parent() {
         dialog = dialog.set_directory(directory);
     }
     async move {
-        Ok(dialog
+        dialog
             .save_file()
             .await
-            .map(|file| file.path().to_path_buf()))
+            .map(|file| file.path().to_path_buf())
     }
 }
 

@@ -145,24 +145,27 @@ impl ApplicationHandler<UserEvent> for App {
                     state.complete_scene_dialog(result);
                 }
             }
-            UserEvent::ExportDialogFinished(result) => {
+            UserEvent::ExportPathChosen(path) => {
                 if let Some(state) = &mut self.state {
-                    state.complete_export_dialog(result);
+                    state.complete_export_path_picker(path);
                 }
             }
             UserEvent::MeshExportFinished {
                 path,
-                format,
-                scene_revision,
+                options,
+                scene_input_revision,
                 result,
             } => {
                 if let Some(state) = &mut self.state {
-                    state.complete_mesh_export(path, format, scene_revision, result);
+                    state.complete_mesh_export(path, options, scene_input_revision, result);
                 }
             }
             #[cfg(target_os = "linux")]
             UserEvent::WaylandPinch(change, phase) => {
                 if let Some(state) = &mut self.state {
+                    if state.export_dialog.is_some() {
+                        return;
+                    }
                     let now = Instant::now();
                     match phase {
                         TouchPhase::Started => state.interrupt_keyboard_camera_motion(),
@@ -275,7 +278,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         #[cfg(target_os = "windows")]
         for gesture in self.precision_touchpad.take_gestures() {
-            if state.egui_ctx.is_pointer_over_egui() {
+            if state.export_dialog.is_some() || state.egui_ctx.is_pointer_over_egui() {
                 continue;
             }
             if gesture.began {
