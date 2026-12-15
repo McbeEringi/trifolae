@@ -2,6 +2,21 @@ name: Desktop bundles
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Build target
+        type: choice
+        required: true
+        default: linux-amd64
+        options:
+          - linux-amd64
+          - linux-arm64
+          - windows-amd64
+          - windows-arm64
+          - macos-arm64
+          - macos-amd64
+
+run-name: Desktop bundle (${{ inputs.target }})
 
 permissions:
   contents: read
@@ -12,45 +27,22 @@ env:
 
 jobs:
   bundle:
-    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    name: ${{ inputs.target }}
     runs-on: ${{ matrix.runner }}
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - platform: linux
-            arch: amd64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            extension: AppImage.tar.gz
-          - platform: linux
-            arch: arm64
-            runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            extension: AppImage.tar.gz
-          - platform: windows
-            arch: amd64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            extension: exe
-          - platform: windows
-            arch: arm64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            extension: exe
-          - platform: macos
-            arch: arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            extension: app.zip
-          - platform: macos
-            arch: amd64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            extension: app.zip
+        include: >-
+          ${{ fromJSON('{
+            "linux-amd64":   [{"runner":"ubuntu-22.04",     "target":"x86_64-unknown-linux-gnu",  "extension":"AppImage.tar.gz"}],
+            "linux-arm64":   [{"runner":"ubuntu-22.04-arm", "target":"aarch64-unknown-linux-gnu", "extension":"AppImage.tar.gz"}],
+            "windows-amd64": [{"runner":"windows-2025",     "target":"x86_64-pc-windows-msvc",    "extension":"exe"}],
+            "windows-arm64": [{"runner":"windows-11-arm",   "target":"aarch64-pc-windows-msvc",   "extension":"exe"}],
+            "macos-arm64":   [{"runner":"macos-15",         "target":"aarch64-apple-darwin",     "extension":"app.zip"}],
+            "macos-amd64":   [{"runner":"macos-15",         "target":"x86_64-apple-darwin",      "extension":"app.zip"}]
+          }')[inputs.target] }}
     env:
       RUST_TARGET: ${{ matrix.target }}
-      PACKAGE_NAME: Trifolae-${{ matrix.platform }}-${{ matrix.arch }}
+      PACKAGE_NAME: Trifolae-${{ inputs.target }}
 
     steps:
       - uses: actions/checkout@v7
