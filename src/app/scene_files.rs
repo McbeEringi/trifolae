@@ -1,6 +1,6 @@
 use crate::time::Instant;
 
-use crate::{egui_layer, io, rhai_scene, shader, wgpu_layer};
+use crate::{io, rhai_scene, shader, wgpu_layer};
 
 use super::State;
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,6 +40,7 @@ impl State {
         self.web_fit_pending |= fit;
         if self.apply_current_scene(self.web_fit_pending) {
             self.web_fit_pending = false;
+            crate::notify_web("scene", "");
         }
     }
 
@@ -48,7 +49,7 @@ impl State {
             Ok(scene) => scene,
             Err(error) => {
                 eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
-                self.push_log(&format!("シーン記述のエラー: {error}"));
+                self.report_scene_error(&format!("シーン記述のエラー: {error}"));
                 return false;
             }
         };
@@ -57,7 +58,7 @@ impl State {
             Ok(source) => source,
             Err(error) => {
                 eprintln!("WESLシェーダーの生成に失敗: {error}");
-                self.push_log(&format!("WESLシェーダーの生成に失敗: {error}"));
+                self.report_scene_error(&format!("WESLシェーダーの生成に失敗: {error}"));
                 return false;
             }
         };
@@ -85,6 +86,13 @@ impl State {
         true
     }
 
+    fn report_scene_error(&mut self, message: &str) {
+        #[cfg(target_arch = "wasm32")]
+        crate::notify_web("scene", message);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.push_log(message);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_external_editor(&mut self, path: &std::path::Path) {
         match io::open_external_editor(path) {
@@ -102,7 +110,7 @@ impl State {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
+    pub(super) fn launch_scene_dialog(&mut self, action: super::WelcomeAction) {
         if self.file_dialog_busy {
             return;
         }
@@ -112,22 +120,22 @@ impl State {
             let _ = proxy.send_event(UserEvent::SceneDialogFinished(result));
         };
         match action {
-            egui_layer::WelcomeAction::Open => io::choose_scene_file(complete),
-            egui_layer::WelcomeAction::New => io::create_scene_file(&self.scene_input, complete),
+            super::WelcomeAction::Open => io::choose_scene_file(complete),
+            super::WelcomeAction::New => io::create_scene_file(&self.scene_input, complete),
         }
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn launch_scene_dialog(&mut self, action: egui_layer::WelcomeAction) {
+    pub(super) fn launch_scene_dialog(&mut self, action: super::WelcomeAction) {
         let event = match action {
-            egui_layer::WelcomeAction::Open => "open",
-            egui_layer::WelcomeAction::New => "new",
+            super::WelcomeAction::Open => "open",
+            super::WelcomeAction::New => "new",
         };
         crate::notify_web(event, "");
     }
 
     pub(super) fn open_scene_dialog(&mut self) {
-        self.launch_scene_dialog(egui_layer::WelcomeAction::Open);
+        self.launch_scene_dialog(super::WelcomeAction::Open);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

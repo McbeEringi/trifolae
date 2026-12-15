@@ -20,7 +20,7 @@ impl State {
         match touch.phase {
             TouchPhase::Started => {
                 if self.touch_points.is_empty() {
-                    if self.egui_ctx.is_pointer_over_egui() {
+                    if self.pointer_over_ui() {
                         return;
                     }
                     self.interrupt_keyboard_camera_motion();

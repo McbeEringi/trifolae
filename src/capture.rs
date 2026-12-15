@@ -11,7 +11,7 @@ use crate::{
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const MAX_DIMENSION: u32 = 8192;
-const CAPTURE_BACKGROUND_COLOR: egui::Color32 = egui::Color32::from_rgb(54, 60, 71);
+const CAPTURE_BACKGROUND_COLOR: [u8; 3] = [54, 60, 71];
 
 pub(crate) fn read_texture_rgba(
     device: &wgpu::Device,

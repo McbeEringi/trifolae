@@ -302,7 +302,7 @@ pub(crate) fn camera_bytes(
     camera: Camera,
     show_guides: bool,
     animation_time: f32,
-    background_color: egui::Color32,
+    background_color: [u8; 3],
 ) -> [u8; 112] {
     // The WGSL uniform is seven vec4<f32> values, serialized explicitly.
     let safe_reference_height = reference_height.max(1) as f32;
@@ -343,9 +343,9 @@ pub(crate) fn camera_bytes(
         camera.target[2],
         camera.ortho_half_height,
         animation_time,
-        srgb_to_linear(background_color.r()),
-        srgb_to_linear(background_color.g()),
-        srgb_to_linear(background_color.b()),
+        srgb_to_linear(background_color[0]),
+        srgb_to_linear(background_color[1]),
+        srgb_to_linear(background_color[2]),
         reference_width as f32,
         safe_reference_height,
         0.0,

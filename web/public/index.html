@@ -17,6 +17,10 @@
       <button id="save" type="button" disabled>Rhai をダウンロード</button>
       <button id="shader" type="button" disabled>WGSL をダウンロード</button>
       <button id="fit" type="button" disabled>全体表示</button>
+      <label class="resolution">描画解像度
+        <input id="resolution" type="range" min="20" max="100" step="5" value="50" disabled>
+        <output id="resolution-value" for="resolution">50%</output>
+      </label>
     </header>
     <main>
       <section class="editor" aria-label="Rhai エディタ">
@@ -25,11 +29,14 @@
         </div>
         <footer>
           <span id="storage" role="status"></span>
+          <pre id="status" role="status"></pre>
         </footer>
       </section>
       <section class="preview" aria-label="3D プレビュー">
-        <canvas id="view" aria-label="3D プレビュー。ドラッグで回転、タップしてからドラッグでパン、ピンチまたはスクロールで拡大縮小"></canvas>
-        <pre id="status" role="status"></pre>
+        <div class="preview-viewport">
+          <canvas id="view" aria-label="3D プレビュー。ドラッグで回転、タップしてからドラッグでパン、ピンチまたはスクロールで拡大縮小"></canvas>
+          <div id="camera-indicator" role="group" aria-label="カメラの向き" hidden></div>
+        </div>
       </section>
     </main>
     <noscript>Trifolae のブラウザ版には JavaScript が必要です。</noscript>

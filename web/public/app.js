@@ -1,3 +1,4 @@
+import { createCameraIndicator } from "./camera-indicator.js";
 import { rhaiParser } from "./rhai-language.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 
@@ -10,6 +11,8 @@ const source = element("source");
 const scenePicker = element("scenes");
 const shaderButton = element("shader");
 const fitButton = element("fit");
+const resolution = element("resolution");
+const cameraIndicator = element("camera-indicator");
 const status = text => { element("status").textContent = text; };
 const storageStatus = text => { element("storage").textContent = text; };
 
@@ -171,37 +174,58 @@ shaderButton.onclick = () => {
     status(String(error));
   }
 };
-fitButton.onclick = () => engine.fit_viewport();
+function viewportAction(action) {
+  try {
+    action();
+  } catch (error) {
+    status(String(error));
+  }
+}
 
+function showResolution(percent) {
+  resolution.value = percent;
+  const label = `${resolution.value}%`;
+  element("resolution-value").value = label;
+  resolution.setAttribute("aria-valuetext", label);
+}
+
+fitButton.onclick = () => viewportAction(() => engine.fit_viewport());
+resolution.oninput = () => {
+  showResolution(resolution.value);
+  viewportAction(() => engine.set_render_resolution(resolution.valueAsNumber));
+};
+const showCamera = createCameraIndicator(cameraIndicator, axis =>
+  viewportAction(() => engine.set_camera_view(axis)));
+
+let sceneStatus = "";
 status("WebGPU を初期化中…");
 try {
   const wasm = await import("./wasm/trifolae_web_engine.js");
-  const [, fontBytes] = await Promise.all([
-    wasm.default(),
-    fetch(new URL("./fonts/ZenMaruGothic-Regular.ttf", import.meta.url))
-      .then(response => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.arrayBuffer();
-      })
-      .then(buffer => new Uint8Array(buffer))
-      .catch(error => {
-        console.warn("日本語フォントを読み込めません", error);
-        return new Uint8Array();
-      }),
-  ]);
+  await wasm.default();
   engine = wasm;
   shaderButton.disabled = false;
   viewportStarted = true;
-  wasm.start_viewport(element("view"), activeScene.name, text(), fontBytes, (event, message) => {
+  wasm.start_viewport(element("view"), activeScene.name, text(), (event, message) => {
     switch (event) {
       case "ready":
-        status("");
+        status(sceneStatus);
         fitButton.disabled = false;
+        showResolution(message);
+        resolution.disabled = false;
+        break;
+      case "camera":
+        showCamera(message);
+        break;
+      case "scene":
+        sceneStatus = message;
+        status(message);
         break;
       case "error":
         viewportStarted = false;
         status(message);
         fitButton.disabled = true;
+        resolution.disabled = true;
+        cameraIndicator.hidden = true;
         break;
       case "new":
         element("new").click();

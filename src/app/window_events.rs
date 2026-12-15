@@ -10,7 +10,6 @@ use winit::{
     window::WindowId,
 };
 
-use crate::egui_layer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::io;
 
@@ -77,10 +76,16 @@ impl App {
         };
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
         let is_cursor_move = matches!(&event, WindowEvent::CursorMoved { .. });
-        let egui_response = state.egui_winit.on_window_event(&state.window, &event);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (ui_consumed, ui_repaint) = {
+            let response = state.egui_winit.on_window_event(&state.window, &event);
+            (response.consumed, response.repaint)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (ui_consumed, ui_repaint) = (false, false);
         #[cfg(target_os = "windows")]
         self.precision_touchpad
-            .set_ui_hovered(state.egui_ctx.is_pointer_over_egui());
+            .set_ui_hovered(state.pointer_over_ui());
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             state.modifiers = modifiers.state();
             return;
@@ -254,7 +259,7 @@ impl App {
                     | WindowEvent::DoubleTapGesture { .. }
             )
         {
-            if egui_response.repaint {
+            if ui_repaint {
                 state.redraw_requested = true;
                 state.fps_refresh_only = false;
                 state.window.request_redraw();
@@ -285,7 +290,7 @@ impl App {
                 };
                 let shift = state.modifiers.shift_key();
                 let key = event.logical_key.to_text().unwrap_or_default();
-                if !egui_response.consumed
+                if !ui_consumed
                     && !primary
                     && !state.modifiers.alt_key()
                     && !state.modifiers.super_key()
@@ -335,7 +340,7 @@ impl App {
                             true
                         }
                         "n" | "N" if !shift => {
-                            state.launch_scene_dialog(egui_layer::WelcomeAction::New);
+                            state.launch_scene_dialog(super::WelcomeAction::New);
                             true
                         }
                         #[cfg(not(target_arch = "wasm32"))]
@@ -384,8 +389,8 @@ impl App {
                 state: ElementState::Pressed,
                 ..
             }
-        ) && !state.egui_ctx.is_pointer_over_egui();
-        if egui_response.consumed
+        ) && !state.pointer_over_ui();
+        if ui_consumed
             && !continuing_camera_drag
             && !starts_camera_drag
             && !matches!(
@@ -395,7 +400,7 @@ impl App {
                     | WindowEvent::RedrawRequested
             )
         {
-            if egui_response.repaint {
+            if ui_repaint {
                 state.redraw_requested = true;
                 state.fps_refresh_only = false;
             }
@@ -410,7 +415,7 @@ impl App {
                 state: ElementState::Pressed,
                 ..
             } => {
-                state.dragging = !state.egui_ctx.is_pointer_over_egui();
+                state.dragging = !state.pointer_over_ui();
                 state.panning = false;
                 state.last_cursor = None;
                 state.last_cursor_at = None;
@@ -435,7 +440,7 @@ impl App {
                 state: ElementState::Pressed,
                 ..
             } => {
-                state.panning = !state.egui_ctx.is_pointer_over_egui();
+                state.panning = !state.pointer_over_ui();
                 state.dragging = false;
                 state.last_cursor = None;
                 state.last_cursor_at = None;

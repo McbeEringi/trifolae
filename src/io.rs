@@ -464,6 +464,7 @@ fn run_dialog<T: 'static>(
     std::thread::spawn(move || complete(pollster::block_on(dialog)));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct FontSource {
     pub name: String,
     pub index: u32,
@@ -610,27 +611,4 @@ pub fn open_external_editor(path: &Path) -> Result<Option<String>, String> {
         )
     })?;
     Ok(Some(config.executable))
-}
-
-
-#[cfg(target_arch = "wasm32")]
-static WEB_FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-
-#[cfg(target_arch = "wasm32")]
-pub fn set_web_font(bytes: Vec<u8>) {
-    if !bytes.is_empty() {
-        let _ = WEB_FONT.set(bytes);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn system_japanese_fonts() -> impl Iterator<Item = FontSource> {
-    WEB_FONT
-        .get()
-        .map(|bytes| FontSource {
-            name: "Zen Maru Gothic".to_owned(),
-            index: 0,
-            bytes: bytes.clone(),
-        })
-        .into_iter()
 }

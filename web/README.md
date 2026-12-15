@@ -19,6 +19,8 @@ npm run dev
 
 Rhai のシンタックスハイライトを有効にするには、`cm.6ca.me/index.mjs` で `@codemirror/language` の `StreamLanguage` を `EditorView`、`setup` と一緒に公開する。
 
+Web 版のビューポートは wgpu で描画し、グリッドの数値には組み込み字形を使う。
+
 ## 公開
 
 `6ca.me` を管理する Cloudflare アカウントを使う。`npm run deploy` は Wasm をビルドしてからデプロイする。

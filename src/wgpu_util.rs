@@ -1,8 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
 use crate::io;
 
 const GLYPH_ATLAS_WIDTH: u32 = 576;
 const GLYPH_CELL_WIDTH: u32 = 32;
 const GLYPH_CELL_HEIGHT: u32 = 40;
+#[cfg(not(target_arch = "wasm32"))]
 const GLYPH_FONT_SIZE: f32 = 28.0;
 
 pub(crate) fn create_glyph_atlas(
@@ -59,6 +61,7 @@ pub(crate) fn create_glyph_atlas(
     (texture, view, sampler)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rasterize_glyph_atlas() -> Vec<u8> {
     use ab_glyph::{Font, FontRef, ScaleFont, point};
 
@@ -132,6 +135,13 @@ pub(crate) fn export_glyph_atlas_png(atlas: &[u8]) -> Result<Vec<u8>, Box<dyn st
     Ok(bytes)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn rasterize_glyph_atlas() -> Vec<u8> {
+    let mut atlas = vec![0; (GLYPH_ATLAS_WIDTH * GLYPH_CELL_HEIGHT) as usize];
+    rasterize_builtin_glyphs(&mut atlas);
+    atlas
+}
+
 fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
     const DIGITS: [[u8; 7]; 12] = [
         [14, 17, 19, 21, 25, 17, 14],
@@ -147,13 +157,20 @@ fn rasterize_builtin_glyphs(atlas: &mut [u8]) {
         [0, 0, 0, 14, 0, 0, 0],
         [0, 0, 0, 0, 0, 12, 12],
     ];
+    #[cfg(not(target_arch = "wasm32"))]
+    let (scale, left, top) = (1, 4, 12);
+    #[cfg(target_arch = "wasm32")]
+    let (scale, left, top) = (3, 8, 9);
     for (glyph, rows) in DIGITS.iter().enumerate() {
         for (y, bits) in rows.iter().enumerate() {
             for x in 0..5 {
                 if bits & (1 << (4 - x)) != 0 {
-                    let px = glyph as u32 * GLYPH_CELL_WIDTH + x + 4;
-                    let py = y as u32 + 12;
-                    atlas[(py * GLYPH_ATLAS_WIDTH + px) as usize] = 255;
+                    let px = glyph as u32 * GLYPH_CELL_WIDTH + x * scale + left;
+                    let py = y as u32 * scale + top;
+                    for row in py..py + scale {
+                        let start = (row * GLYPH_ATLAS_WIDTH + px) as usize;
+                        atlas[start..start + scale as usize].fill(255);
+                    }
                 }
             }
         }

@@ -7,15 +7,10 @@ pub(crate) use export_dialog::{ExportDialog, ExportDialogAction};
 use std::collections::VecDeque;
 
 use crate::{
+    app::WelcomeAction,
     camera::{Camera, CameraView},
     io,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WelcomeAction {
-    Open,
-    New,
-}
 
 pub(crate) fn show_welcome_dialog(
     ctx: &egui::Context,

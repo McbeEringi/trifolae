@@ -183,8 +183,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((input, fit)) = self.pending_web_scene.take() {
                     state.set_web_scene(input, fit);
                 }
+                let resolution = state.render_resolution_percent;
                 self.state = Some(*state);
-                crate::notify_web("ready", "");
+                crate::notify_web("ready", &resolution.to_string());
             }
             #[cfg(target_arch = "wasm32")]
             UserEvent::WebReady(Err(error)) => {
@@ -197,6 +198,19 @@ impl ApplicationHandler<UserEvent> for App {
                     state.interrupt_keyboard_camera_motion();
                     state.fit_camera_to_scene();
                     state.update_camera();
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebResolution(percent) => {
+                if let Some(state) = &mut self.state {
+                    state.set_render_resolution(percent);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::WebCameraView(view) => {
+                if let Some(state) = &mut self.state {
+                    state.interrupt_keyboard_camera_motion();
+                    state.set_camera_view(view);
                 }
             }
             #[cfg(target_arch = "wasm32")]

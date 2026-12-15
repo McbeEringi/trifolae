@@ -12,8 +12,6 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod camera;
 #[cfg(target_arch = "wasm32")]
-mod egui_layer;
-#[cfg(target_arch = "wasm32")]
 mod io;
 #[cfg(target_arch = "wasm32")]
 mod wgpu_layer;
@@ -88,13 +86,11 @@ pub fn start_viewport(
     canvas: web_sys::HtmlCanvasElement,
     name: String,
     source: String,
-    font_bytes: Vec<u8>,
     callback: js_sys::Function,
 ) -> Result<(), String> {
     HOST_CALLBACK
         .with(|slot| slot.set(callback))
         .map_err(|_| "ビューは起動済みです".to_owned())?;
-    io::set_web_font(font_bytes);
     let proxy = app::run_web(canvas, io::SceneInput::from_text(name, source))?;
     VIEWPORT_PROXY
         .with(|slot| slot.set(proxy))
@@ -117,6 +113,28 @@ pub fn fit_viewport() -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn set_render_resolution(percent: u32) -> Result<(), String> {
+    send_viewport_event(app::UserEvent::WebResolution(percent))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub fn set_camera_view(axis: &str) -> Result<(), String> {
+    use camera::CameraView::*;
+    let view = match axis {
+        "+X" => PositiveX,
+        "-X" => NegativeX,
+        "+Y" => PositiveY,
+        "-Y" => NegativeY,
+        "+Z" => PositiveZ,
+        "-Z" => NegativeZ,
+        _ => return Err("カメラの軸が不正です".to_owned()),
+    };
+    send_viewport_event(app::UserEvent::WebCameraView(view))
+}
+
+#[cfg(target_arch = "wasm32")]
 fn send_viewport_event(event: app::UserEvent) -> Result<(), String> {
     VIEWPORT_PROXY.with(|slot| {
         let proxy = slot
@@ -130,9 +148,21 @@ fn send_viewport_event(event: app::UserEvent) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 fn notify_web(event: &str, message: &str) {
+    notify_web_value(event, &message.into());
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_web_camera(camera: camera::Camera) {
+    let ([rx, ry, rz], [ux, uy, uz]) = camera.screen_axes();
+    let axes = js_sys::Float32Array::from(&[rx, ry, rz, ux, uy, uz][..]);
+    notify_web_value("camera", axes.as_ref());
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_web_value(event: &str, value: &JsValue) {
     HOST_CALLBACK.with(|slot| {
         if let Some(callback) = slot.get() {
-            let _ = callback.call2(&JsValue::UNDEFINED, &event.into(), &message.into());
+            let _ = callback.call2(&JsValue::UNDEFINED, &event.into(), value);
         }
     });
 }

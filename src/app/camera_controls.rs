@@ -269,6 +269,7 @@ impl State {
         self.update_camera();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn set_fov_degrees(&mut self, requested: f32) {
         self.camera.fov_degrees = requested.clamp(1.0, 120.0);
         self.camera_target.fov_degrees = self.camera.fov_degrees;
