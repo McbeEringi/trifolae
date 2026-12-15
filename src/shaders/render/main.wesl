@@ -69,17 +69,21 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     var nearest_t = 0.0;
     var nearest_p = ray_origin;
     var armed_for_surface = true;
-    var grid_t = 1.0e20;
+    let abs_grid_direction = max(abs(ray_dir.z), 0.0001);
+    let grid_direction = select(-abs_grid_direction, abs_grid_direction, ray_dir.z >= 0.0);
+    let t_to_grid = -ray_origin.z / grid_direction;
+    let hits_grid = abs(ray_dir.z) > 0.0001 && t_to_grid > 0.0 && t_to_grid < ray_limit;
+    let grid_t = select(1.0e20, t_to_grid, hits_grid);
     var grid_drawn = false;
-    if abs(ray_dir.z) > 0.0001 {
-        let t_to_grid = - ray_origin.z / ray_dir.z;
-        if t_to_grid > 0.0 { grid_t = t_to_grid; }
-    }
     var grid = vec4<f32>(0.0);
-    if viewport.scale.w > 0.5 && grid_t < ray_limit {
-        let grid_position = ray_origin + ray_dir * grid_t;
-        grid = grid_layer(grid_position, grid_t, orthographic, half_height);
-        grid.a *= camera_distance_fade(length(grid_position - camera_position), grid_t, ray_limit);
+    if viewport.scale.w > 0.5 {
+        // Neighboring fragments must also supply derivatives when their rays miss the grid.
+        let grid_position = ray_origin + ray_dir * clamp(t_to_grid, 0.0, ray_limit);
+        let grid_footprint = fwidth(grid_position.xy) * (viewport.view.y / viewport.reference.y);
+        if hits_grid {
+            grid = grid_layer(grid_position, grid_footprint, grid_t, orthographic, half_height);
+            grid.a *= camera_distance_fade(length(grid_position - camera_position), grid_t, ray_limit);
+        }
     }
     let hit_epsilon = 0.001;
 

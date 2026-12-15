@@ -17,6 +17,8 @@ npm run dev
 
 `http://127.0.0.1:8787/app/` を開く。開発サーバーは Miniflare を使う。Rust 側を変更したときは `npm run build` で Wasm を作り直す。
 
+Rhai のシンタックスハイライトを有効にするには、`cm.6ca.me/index.mjs` で `@codemirror/language` の `StreamLanguage` を `EditorView`、`setup` と一緒に公開する。
+
 ## 公開
 
 `6ca.me` を管理する Cloudflare アカウントを使う。`npm run deploy` は Wasm をビルドしてからデプロイする。

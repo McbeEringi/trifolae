@@ -1,4 +1,5 @@
 import { createPreview } from "./preview.js";
+import { rhaiParser } from "./rhai-language.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 
 const DEFAULT_SCENE = `// Trifolae scene
@@ -73,7 +74,7 @@ async function updatePreview() {
       preview.show(pipeline, bounds, fitOnNextScene);
       fitOnNextScene = false;
       fitButton.disabled = false;
-      status("ドラッグで回転、スクロールで拡大・縮小");
+      status("ドラッグで回転、2本指ドラッグでパン、ピンチまたはスクロールで拡大・縮小");
     } else {
       status(previewError ?? "WebGPU を初期化中…");
     }
@@ -171,12 +172,13 @@ source.disabled = false;
 source.addEventListener("input", changeDocument);
 for (const id of ["scenes", "new", "open", "save"]) element(id).disabled = false;
 
-import("https://cm.6ca.me/index.mjs").then(({ EditorView, setup }) => {
+import("https://cm.6ca.me/index.mjs").then(({ EditorView, StreamLanguage, setup }) => {
   editor = new EditorView({
     parent: element("editor"),
     doc: source.value,
     extensions: [
       setup,
+      StreamLanguage ? StreamLanguage.define(rhaiParser) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) changeDocument();

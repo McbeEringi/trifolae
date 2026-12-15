@@ -130,21 +130,57 @@ export async function createPreview(canvas, onDeviceLost) {
     invalidate();
   }
 
-  let pointer;
+  const pointers = new Map();
+  let touchStart;
   canvas.addEventListener("pointerdown", event => {
-    if (pointer !== undefined || event.button !== 0) return;
-    pointer = event.pointerId;
-    canvas.setPointerCapture(pointer);
+    const touch = event.pointerType === "touch";
+    if (!touch && event.button !== 0) return;
+    if (pointers.size >= 2) return;
+    if (pointers.size === 1 && (!touch || !pointers.values().next().value.touch)) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, touch });
+    if (pointers.size === 2) {
+      const [first, second] = pointers.values();
+      touchStart = {
+        x: (first.x + second.x) / 2,
+        y: (first.y + second.y) / 2,
+        span: Math.max(Math.hypot(first.x - second.x, first.y - second.y), 4),
+        distance,
+        target,
+      };
+    }
+    canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener("pointermove", event => {
-    if (pointer !== event.pointerId) return;
-    yaw -= event.movementX * 0.008;
-    pitch = clamp(pitch + event.movementY * 0.008, -Math.PI / 2, Math.PI / 2);
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
+    const { clientX: x, clientY: y } = event;
+    const dx = x - previous.x;
+    const dy = y - previous.y;
+    if (dx === 0 && dy === 0) return;
+    pointers.set(event.pointerId, { x, y, touch: previous.touch });
+
+    if (touchStart) {
+      const [first, second] = pointers.values();
+      const span = Math.max(Math.hypot(first.x - second.x, first.y - second.y), 4);
+      const panX = (first.x + second.x) / 2 - touchStart.x;
+      const panY = (first.y + second.y) / 2 - touchStart.y;
+      const pixelScale = 2 * touchStart.distance / (FOCAL_SCALE * Math.max(canvas.clientHeight, 1));
+      const right = [-Math.sin(yaw), Math.cos(yaw), 0];
+      const up = [-Math.cos(yaw) * Math.sin(pitch), -Math.sin(yaw) * Math.sin(pitch), Math.cos(pitch)];
+      target = touchStart.target.map((value, axis) => value + (-right[axis] * panX + up[axis] * panY) * pixelScale);
+      distance = clamp(touchStart.distance * touchStart.span / span, 0.01, 1e8);
+    } else {
+      yaw -= dx * 0.008;
+      pitch = clamp(pitch + dy * 0.008, -Math.PI / 2, Math.PI / 2);
+    }
     invalidate();
   });
-  canvas.addEventListener("lostpointercapture", event => {
-    if (pointer === event.pointerId) pointer = undefined;
-  });
+  const releasePointer = event => {
+    if (pointers.delete(event.pointerId)) touchStart = undefined;
+  };
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    canvas.addEventListener(type, releasePointer);
+  }
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;

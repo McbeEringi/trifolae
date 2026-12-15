@@ -1,9 +1,5 @@
 import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, camera_distance_fade};
 
-fn viewport_pixel_ratio() -> f32 {
-    return viewport.view.y / viewport.reference.y;
-}
-
 public fn z_axis_overlay(ray_origin: vec3<f32>, ray_dir: vec3<f32>, camera_position: vec3<f32>, fog_origin: vec3<f32>, fog_range: f32, half_height: f32, orthographic: bool, ray_limit: f32) -> vec4<f32> {
     let axis_denominator = dot(ray_dir.xy, ray_dir.xy);
     if axis_denominator < 1.0e-6 { return vec4<f32>(0.0); }
@@ -96,22 +92,21 @@ fn coordinate_labels(ground: vec3<f32>, label_spacing: f32, next_spacing: f32, b
     return mix(current, next, blend);
 }
 
-fn grid_mask(ground: vec3<f32>, spacing: f32) -> f32 {
+fn grid_mask(ground: vec3<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
     let grid_position = ground.xy / spacing;
     let cell = abs(fract(grid_position - vec2<f32>(0.5)) - vec2<f32>(0.5));
-    let grid_derivative = fwidth(grid_position) * viewport_pixel_ratio();
+    let grid_derivative = footprint / spacing;
     let width = grid_derivative * 1.25;
     let line = 1.0 - min(min(smoothstep(0.0, width.x, cell.x), smoothstep(0.0, width.y, cell.y)), 1.0);
     let pixels_per_cell = 1.0 / max(max(grid_derivative.x, grid_derivative.y), 1.0e-5);
     return line * smoothstep(0.8, 2.0, pixels_per_cell);
 }
 
-public fn grid_layer(ground: vec3<f32>, distance: f32, orthographic: bool, half_height: f32) -> vec4<f32> {
+public fn grid_layer(ground: vec3<f32>, footprint: vec2<f32>, distance: f32, orthographic: bool, half_height: f32) -> vec4<f32> {
     let spacing = viewport.visual.x;
-    let grid = mix(grid_mask(ground, spacing), grid_mask(ground, viewport.scale.y), viewport.visual.w);
-    let axis_pixel_ratio = viewport_pixel_ratio();
-    let x_axis_px = abs(ground.y) / max(fwidth(ground.y) * axis_pixel_ratio, 1.0e-5);
-    let y_axis_px = abs(ground.x) / max(fwidth(ground.x) * axis_pixel_ratio, 1.0e-5);
+    let grid = mix(grid_mask(ground, footprint, spacing), grid_mask(ground, footprint, viewport.scale.y), viewport.visual.w);
+    let x_axis_px = abs(ground.y) / max(footprint.y, 1.0e-5);
+    let y_axis_px = abs(ground.x) / max(footprint.x, 1.0e-5);
     let x_axis = 1.0 - smoothstep(0.8, 1.8, x_axis_px);
     let y_axis = 1.0 - smoothstep(0.8, 1.8, y_axis_px);
     let world_per_pixel = 2.0 * half_height / viewport.reference.y;
