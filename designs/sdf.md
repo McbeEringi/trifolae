@@ -43,11 +43,13 @@
 | 関数 | 略記 | 説明 |
 |---|---|---|
 | `circle(#{r?<Num>=10})` | `circle()` `circle(r)` | 円 |
-| `pie(#{r?<Num>=10, angle?<Num>=PI()})` | `pie()` `pie(r)` `pie(r, angle)` | 扇形 |
+| `pie(#{r?<Num>=10, angle?<Num>=PI(), round?<Num>=0})` | `pie()` `pie(r)` `pie(r, angle)` `pie(r, angle, round)` | 角丸付き扇形 |
 | `rect(#{size?<Num\|Vec2>=10, round?<Num\|Vec4>=0})` | `rect()` `rect(size)` `rect(size, round)` | 角丸付き矩形 |
 | `polygon(#{points[]<Vec2>})` | `polygon(points)` | 任意のポリゴン |
 
 `rect`の角丸は`Vec4`で左上、右上、右下、左下の順に指定する。角度の単位はラジアン。`pie`と`arc`の既定の開き角はπ (180度)。
+
+`pie`の`round`は凸角の丸みの半径 (mm)。開き角がπより大きい場合は中心の凹角を残す。全円では形状は変わらない。全円を除き、上限は凸扇形では`r*sin(angle/2)/(1+sin(angle/2))`、開き角がπ以上では`r/2`。
 
 ### no-volume
 | 関数 | 略記 | 説明 |
@@ -66,8 +68,7 @@
 |---|---|---|
 | `sphere(#{r?<Num>=10})` | `sphere()` `sphere(r)` | 球 |
 | `cube(#{size?<Num\|Vec3>=10, r?<Num>=0, rx?<Num\|Vec4>=r, ry?<Num\|Vec4>=r, rz?<Num\|Vec4>=r})` | `cube()` `cube(size)` `cube(size, r)` `cube(size, rx, ry, rz)` | 角丸付き直方体。軸別の値はその軸に平行な辺に適用 |
-| `cylinder(#{r?<Num>=10, h?<Num>=10, round?<Num>=0})` | `cylinder()` `cylinder(r)` `cylinder(r, h)` `cylinder(r, h, round)` | 円柱 |
-| `cone(#{r1?<Num>=10, r2?<Num>=0, h?<Num>=10})` | `cone()` `cone(r1)` `cone(r1, h)` | 円錐/円錐台 |
+| `{cylinder,cone}(#{r1?<Num>=10, r2?<Num>=r1, h?<Num>=10, round?<Num>=0})` | `cylinder()` `cylinder(r1, h)` `cylinder(r1, h, round)` `cylinder(r1, h, round)` `cone()` `cone(r1, r2, h)` `cone(r1, r2, h, round)` | 円/円錐/円錐台|
 
 ### no-volume
 | 関数 | 略記 | 説明 |

@@ -52,6 +52,7 @@ impl Shape2 {
             }
             Self::Circle { .. }
             | Self::Pie { .. }
+            | Self::RoundedPie { .. }
             | Self::Rect { .. }
             | Self::Line { .. }
             | Self::Polygon { .. }
@@ -123,8 +124,7 @@ impl Shape {
             Self::Sphere { .. }
             | Self::Box { .. }
             | Self::Line { .. }
-            | Self::Cylinder { .. }
-            | Self::Cone { .. }
+            | Self::CappedCone { .. }
             | Self::Torus { .. }
             | Self::TorusKnot { .. } => 1.0,
         }

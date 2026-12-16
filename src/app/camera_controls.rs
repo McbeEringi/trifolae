@@ -97,22 +97,6 @@ mod tests {
 }
 
 impl State {
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn fit_camera_to_scene(&mut self) {
-        let (minimum, maximum) = self.scene.bounds();
-        let camera = Camera {
-            target: std::array::from_fn(|axis| minimum[axis].midpoint(maximum[axis])),
-            ..self.camera
-        };
-        self.camera = camera_with_scene_zoom(
-            camera,
-            (minimum, maximum),
-            self.config.width,
-            self.scene_view_height.min(self.config.height),
-        );
-        self.camera_target = self.camera;
-    }
-
     pub(super) fn reset_camera_view(&mut self) {
         self.interrupt_keyboard_camera_motion();
         self.camera_target = scene_reset_camera(

@@ -128,44 +128,27 @@ impl Block {
                 };
                 Sample::new(d, *material)
             }
-            Cylinder {
-                center,
-                radius,
-                height,
+            CappedCone {
+                radii: [bottom, top],
+                z: [lower, upper],
                 rounding,
                 material,
             } => {
-                let q = call!(self, "translate_point3", p, *center);
-                let d = if *rounding == 0.0 {
-                    call!(self, "sd_cylinder_z", q, *radius, *height * 0.5)
+                let center = lower.midpoint(*upper);
+                let half_height = *upper - center;
+                let q = if center == 0.0 {
+                    p
                 } else {
-                    call!(
-                        self,
-                        "sd_round_cylinder_z",
-                        q,
-                        *radius,
-                        *height * 0.5,
-                        *rounding
-                    )
+                    call!(self, "translate_point3", p, [0.0, 0.0, center])
                 };
-                Sample::new(d, *material)
-            }
-            Cone {
-                center,
-                bottom_radius,
-                top_radius,
-                height,
-                material,
-            } => {
-                let q = call!(self, "translate_point3", p, *center);
-                let d = call!(
-                    self,
-                    "sd_capped_cone_z",
-                    q,
-                    *bottom_radius,
-                    *top_radius,
-                    *height * 0.5
-                );
+                let mut d = if bottom == top || half_height == 0.0 {
+                    call!(self, "sd_cylinder_z", q, bottom.max(*top), half_height)
+                } else {
+                    call!(self, "sd_capped_cone_z", q, *bottom, *top, half_height)
+                };
+                if *rounding > 0.0 {
+                    d = call!(self, "offset_distance", d, *rounding);
+                }
                 Sample::new(d, *material)
             }
             Torus {
@@ -289,6 +272,22 @@ impl Block {
         let d = match shape {
             Circle { radius } => call!(self, "sd_circle2", p, *radius),
             Pie { radius, angle } => call!(self, "sd_pie2", p, *radius, *angle),
+            RoundedPie {
+                rounding,
+                inset_radius,
+                edge_direction,
+                edge_start,
+                arc_end,
+            } => call!(
+                self,
+                "sd_round_pie2",
+                p,
+                *rounding,
+                *inset_radius,
+                *edge_direction,
+                *edge_start,
+                *arc_end,
+            ),
             Rect { half_size, radii } => call!(self, "sd_rect2", p, *half_size, *radii),
             Polygon { points } => {
                 let mut values = points

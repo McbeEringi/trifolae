@@ -99,6 +99,52 @@ mod tests {
     use super::{compile, compile_with_output};
 
     #[test]
+    fn pie_rounds_convex_corners_with_both_argument_forms() {
+        let positional = compile("pie(10, PI() / 2, 1)").unwrap();
+        let named = compile("pie(#{r: 10, angle: PI() / 2, round: 1})").unwrap();
+        assert_eq!(positional.wgsl(), named.wgsl());
+        assert!(named.wgsl().contains("sd_round_pie2"));
+        let (min, max) = named.bounds();
+        assert!((min[1] - (2.0_f32.sqrt() - 1.0)).abs() < 1e-5);
+        assert_eq!(max[1], 10.0);
+        let (min, max) = compile("pie(10, PI() * 1.5, 1)").unwrap().bounds();
+        assert_eq!((min[0], max[0]), (-10.0, 10.0));
+        assert!(min[1] < 0.0);
+        assert_eq!(
+            compile("pie(10, 2 * PI(), 2)").unwrap().wgsl(),
+            compile("pie(10, 2 * PI())").unwrap().wgsl()
+        );
+        assert!(compile("pie(10, PI() / 2, 5)").is_err());
+        assert!(compile("pie(10, PI(), -1)").is_err());
+    }
+
+    #[test]
+    fn cylinder_and_cone_share_map_options_and_keep_their_positional_forms() {
+        let wgsl = |source| compile(source).unwrap().wgsl();
+        assert_eq!(wgsl("cylinder()"), wgsl("cone()"));
+        assert_eq!(wgsl("cylinder(4, 8)"), wgsl("cone(#{r1: 4, h: 8})"));
+        assert_eq!(wgsl("cylinder(4, 8, 1)"), wgsl("cone(4, 4, 8, 1)"));
+        assert_eq!(
+            wgsl("cylinder(#{r1: 4, r2: 2, h: 8, round: 1})"),
+            wgsl("cone(4, 2, 8, 1)")
+        );
+        assert_eq!(wgsl("cone(4, 0, 8)"), wgsl("cone(#{r1: 4, r2: 0, h: 8})"));
+    }
+
+    #[test]
+    fn rounded_cone_accounts_for_a_shortened_tip_in_its_bounds() {
+        let sharp = compile("cone(4, 0, 8)").unwrap();
+        assert_eq!(sharp.bounds(), ([-4.0; 3], [4.0; 3]));
+        let rounded = compile("cone(4, 0, 8, 1)").unwrap();
+        let (min, max) = rounded.bounds();
+        assert_eq!(min[2], -4.0);
+        assert!(max[2] < 4.0);
+        assert!(max[0] < 4.0);
+        assert!(rounded.wgsl().contains("offset_distance"));
+        assert!(compile("cone(4, 0, 8, 4)").is_err());
+    }
+
+    #[test]
     fn captures_prints_in_order_even_when_evaluation_fails() {
         let (scene, output) = compile_with_output(r#"print("first"); print(42); throw "stop";"#);
         assert!(scene.is_err());

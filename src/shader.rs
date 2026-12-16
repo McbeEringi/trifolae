@@ -1,8 +1,8 @@
 use wesl::{CompileOptions, Compiler, resolver::VirtualResolver};
 
 const SDF_IMPORT: &str = "import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, \
-    sd_cylinder_z, sd_circle2, sd_rect2, sd_pie2, sd_polygon2, sd_line2, sd_arc2, sd_round_box3, \
-    sd_edge_round_box3, sd_round_cylinder_z, sd_capped_cone_z, sd_torus_arc_z, sd_torus_knot, \
+    sd_cylinder_z, sd_circle2, sd_rect2, sd_pie2, sd_round_pie2, sd_polygon2, sd_line2, sd_arc2, sd_round_box3, \
+    sd_edge_round_box3, sd_capped_cone_z, sd_torus_arc_z, sd_torus_knot, \
     sd_line3, sd_extrude2, rotate_xyz_inverse, bend_point, bend_point2};";
 
 const SDF_OPS_IMPORT: &str = "import package::sdf_ops::{translate_point2, translate_point3, \

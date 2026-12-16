@@ -5,6 +5,24 @@ impl Shape2 {
         match self {
             Self::Circle { radius } => ([-radius; 2], [*radius; 2]),
             Self::Pie { radius, .. } | Self::Arc { radius, .. } => ([-*radius; 2], [*radius; 2]),
+            Self::RoundedPie {
+                rounding,
+                inset_radius,
+                edge_start,
+                arc_end,
+                ..
+            } => {
+                let x_extent = if arc_end[1] >= 0.0 {
+                    arc_end[0]
+                } else {
+                    *inset_radius
+                };
+                let x_extent = x_extent + rounding;
+                (
+                    [-x_extent, edge_start[1].min(arc_end[1]) - rounding],
+                    [x_extent, inset_radius + rounding],
+                )
+            }
             Self::Rect { half_size, .. } => ([-half_size[0], -half_size[1]], *half_size),
             Self::Polygon { points } => points.iter().fold(
                 ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
@@ -119,27 +137,13 @@ impl Shape {
             Shape::Box {
                 center, half_size, ..
             } => (sub(*center, *half_size), add(*center, *half_size)),
-            Shape::Cylinder {
-                center,
-                radius,
-                height,
-                rounding: _,
-                ..
-            } => (
-                sub(*center, [*radius, *radius, *height * 0.5]),
-                add(*center, [*radius, *radius, *height * 0.5]),
-            ),
-            Shape::Cone {
-                center,
-                bottom_radius,
-                top_radius,
-                height,
-                ..
+            Shape::CappedCone {
+                radii, z, rounding, ..
             } => {
-                let radius = bottom_radius.max(*top_radius);
+                let radius = radii[0].max(radii[1]) + rounding;
                 (
-                    sub(*center, [radius, radius, *height * 0.5]),
-                    add(*center, [radius, radius, *height * 0.5]),
+                    [-radius, -radius, z[0] - rounding],
+                    [radius, radius, z[1] + rounding],
                 )
             }
             Shape::Torus { center, radius, .. } => (

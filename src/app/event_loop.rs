@@ -194,9 +194,7 @@ impl ApplicationHandler<UserEvent> for App {
             #[cfg(target_arch = "wasm32")]
             UserEvent::WebFit => {
                 if let Some(state) = &mut self.state {
-                    state.interrupt_keyboard_camera_motion();
-                    state.fit_camera_to_scene();
-                    state.update_camera();
+                    state.reset_camera_view();
                 }
             }
             #[cfg(target_arch = "wasm32")]

@@ -46,6 +46,28 @@ public fn sd_pie2(p_in: vec2<f32>, radius: f32, angle: f32) -> f32 {
     return max(radial, length(p - c * projection) * side_sign);
 }
 
+public fn sd_round_pie2(
+    p_in: vec2<f32>, rounding: f32, inset_radius: f32,
+    edge_direction: vec2<f32>, edge_start: vec2<f32>, arc_end: vec2<f32>,
+) -> f32 {
+    let p = vec2<f32>(abs(p_in.x), p_in.y);
+    let radius = length(p);
+    let edge = arc_end - edge_start;
+    let t = clamp(dot(p - edge_start, edge) / max(dot(edge, edge), 1e-20), 0.0, 1.0);
+    let side_distance = length(p - mix(edge_start, arc_end, t));
+    let on_outer_arc = arc_end.y * p.x <= arc_end.x * p.y && (arc_end.x > 0.0 || p.y >= 0.0);
+    let outer_distance = select(length(p - arc_end), abs(radius - inset_radius), on_outer_arc);
+    var distance = min(side_distance, outer_distance);
+    var clearance = dot(p, vec2<f32>(-edge_direction.y, edge_direction.x));
+    if edge_direction.y < 0.0 && dot(p, edge_direction) < 0.0 {
+        // The inset of a reflex corner has an inner circular arc.
+        distance = min(distance, abs(radius - rounding));
+        clearance = radius;
+    }
+    let inside = clearance >= rounding && radius <= inset_radius;
+    return select(distance, -distance, inside) - rounding;
+}
+
 public fn sd_polygon2(p: vec2<f32>, points: array<vec2<f32>, 32>, count: u32) -> f32 {
     var min_distance_sq = 1.0e30;
     var inside = false;
@@ -116,11 +138,6 @@ public fn sd_edge_round_box3(
     let dy = sd_rect2(p.zx, half_size.zx, ry);
     let dz = sd_rect2(p.xy, half_size.xy, rz);
     return max(sd_box(p, vec3<f32>(0.0), half_size), max(dx, max(dy, dz)));
-}
-
-public fn sd_round_cylinder_z(p: vec3<f32>, radius: f32, half_height: f32, rounding: f32) -> f32 {
-    let d = vec2<f32>(length(p.xy) - radius + rounding, abs(p.z) - half_height + rounding);
-    return min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - rounding;
 }
 
 public fn sd_capped_cone_z(p: vec3<f32>, r_bottom: f32, r_top: f32, half_height: f32) -> f32 {

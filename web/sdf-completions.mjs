@@ -21,8 +21,11 @@ export function generateSdfCompletions() {
   const reference = readFileSync(new URL("../designs/sdf.md", import.meta.url), "utf8");
   const lines = reference.replace(/<!--[\s\S]*?-->|^```[^\n]*\n[\s\S]*?^```[^\n]*/gm, "").split("\n");
   const entries = new Map();
-  const signatures = text => Array.from(text.matchAll(/`(\.?\w+\([^\x60]*\)[^\x60]*)`/g),
-    ([, signature]) => signature.replace(/\\+\|/g, "|"));
+  const signatures = text => [...text.matchAll(/`(\.?\w+|\{\w+(?:,\s*\w+)+\})(\([^\x60]*\)[^\x60]*)`/g)]
+    .flatMap(([, names, params]) => {
+      const labels = names.startsWith("{") ? names.slice(1, -1).split(/,\s*/) : [names];
+      return labels.map(name => name + params.replace(/\\+\|/g, "|"));
+    });
 
   function add(canonical, aliases, description) {
     const map = canonical.match(/\(#\{(.*)\}\)/);
@@ -59,8 +62,13 @@ export function generateSdfCompletions() {
   lines.forEach((line, index) => {
     if (line.startsWith("|")) {
       const columns = line.slice(1, -1).split(/(?<!\\)\|/).map(column => column.trim());
-      const [canonical] = signatures(columns[0]);
-      if (canonical) add(canonical, columns.length === 3 ? signatures(columns[1]) : [], columns.at(-1));
+      const canonical = signatures(columns[0]);
+      const aliases = columns.length === 3 ? signatures(columns[1]) : [];
+      for (const signature of canonical) {
+        const prefix = signature.slice(0, signature.indexOf("(") + 1);
+        add(signature, canonical.length > 1 ? aliases.filter(alias => alias.startsWith(prefix)) : aliases,
+          columns.at(-1));
+      }
     } else if (/^`\w+\(/.test(line)) {
       const [canonical] = signatures(line);
       const aliases = signatures(lines[index + 1] ?? "");

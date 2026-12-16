@@ -16,18 +16,10 @@ pub(crate) enum Shape {
         edges: Option<[[f32; 4]; 3]>,
         material: Material,
     },
-    Cylinder {
-        center: [f32; 3],
-        radius: f32,
-        height: f32,
+    CappedCone {
+        radii: [f32; 2],
+        z: [f32; 2],
         rounding: f32,
-        material: Material,
-    },
-    Cone {
-        center: [f32; 3],
-        bottom_radius: f32,
-        top_radius: f32,
-        height: f32,
         material: Material,
     },
     Torus {
@@ -126,6 +118,13 @@ pub(crate) enum Shape2 {
     Pie {
         radius: f32,
         angle: f32,
+    },
+    RoundedPie {
+        rounding: f32,
+        inset_radius: f32,
+        edge_direction: [f32; 2],
+        edge_start: [f32; 2],
+        arc_end: [f32; 2],
     },
     Rect {
         half_size: [f32; 2],

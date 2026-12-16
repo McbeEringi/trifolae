@@ -25,23 +25,34 @@ pub(super) fn register(engine: &mut Engine) {
         sphere(num_option(&args, "r", SIZE)?)
     });
 
-    for (name, make) in [
-        ("pie", pie as fn(f32, f32) -> EvalResult<Shape2>),
-        ("arc", arc),
-    ] {
-        engine.register_fn(name, move || make(SIZE, PI));
-        engine.register_fn(name, move |r: Dynamic| make(number(&r)?, PI));
-        engine.register_fn(name, move |r: Dynamic, angle: Dynamic| {
-            make(number(&r)?, number(&angle)?)
-        });
-        engine.register_fn(name, move |args: Map| {
-            options(&args, &["r", "angle"])?;
-            make(
-                num_option(&args, "r", SIZE)?,
-                num_option(&args, "angle", PI)?,
-            )
-        });
-    }
+    engine.register_fn("pie", || pie(SIZE, PI, 0.0));
+    engine.register_fn("pie", |r: Dynamic| pie(number(&r)?, PI, 0.0));
+    engine.register_fn("pie", |r: Dynamic, angle: Dynamic| {
+        pie(number(&r)?, number(&angle)?, 0.0)
+    });
+    engine.register_fn("pie", |r: Dynamic, angle: Dynamic, round: Dynamic| {
+        pie(number(&r)?, number(&angle)?, number(&round)?)
+    });
+    engine.register_fn("pie", |args: Map| {
+        options(&args, &["r", "angle", "round"])?;
+        pie(
+            num_option(&args, "r", SIZE)?,
+            num_option(&args, "angle", PI)?,
+            num_option(&args, "round", 0.0)?,
+        )
+    });
+    engine.register_fn("arc", || arc(SIZE, PI));
+    engine.register_fn("arc", |r: Dynamic| arc(number(&r)?, PI));
+    engine.register_fn("arc", |r: Dynamic, angle: Dynamic| {
+        arc(number(&r)?, number(&angle)?)
+    });
+    engine.register_fn("arc", |args: Map| {
+        options(&args, &["r", "angle"])?;
+        arc(
+            num_option(&args, "r", SIZE)?,
+            num_option(&args, "angle", PI)?,
+        )
+    });
     engine.register_fn("rect", || rect([SIZE; 2], [0.0; 4]));
     engine.register_fn("rect", |size: Dynamic| rect(splat(&size)?, [0.0; 4]));
     engine.register_fn("rect", |size: Dynamic, round: Dynamic| {
@@ -94,36 +105,36 @@ pub(super) fn register(engine: &mut Engine) {
         cube(size, r, edges)
     });
 
-    engine.register_fn("cylinder", || cylinder(SIZE, SIZE, 0.0));
-    engine.register_fn("cylinder", |r: Dynamic| cylinder(number(&r)?, SIZE, 0.0));
-    engine.register_fn("cylinder", |r: Dynamic, h: Dynamic| {
-        cylinder(number(&r)?, number(&h)?, 0.0)
+    for name in ["cylinder", "cone"] {
+        engine.register_fn(name, || capped_cone(SIZE, SIZE, SIZE, 0.0));
+        engine.register_fn(name, |args: Map| {
+            options(&args, &["r1", "r2", "h", "round"])?;
+            let r1 = num_option(&args, "r1", SIZE)?;
+            capped_cone(
+                r1,
+                num_option(&args, "r2", r1)?,
+                num_option(&args, "h", SIZE)?,
+                num_option(&args, "round", 0.0)?,
+            )
+        });
+    }
+    engine.register_fn("cylinder", |r1: Dynamic, h: Dynamic| {
+        let r1 = number(&r1)?;
+        capped_cone(r1, r1, number(&h)?, 0.0)
     });
-    engine.register_fn("cylinder", |r: Dynamic, h: Dynamic, round: Dynamic| {
-        cylinder(number(&r)?, number(&h)?, number(&round)?)
+    engine.register_fn("cylinder", |r1: Dynamic, h: Dynamic, round: Dynamic| {
+        let r1 = number(&r1)?;
+        capped_cone(r1, r1, number(&h)?, number(&round)?)
     });
-    engine.register_fn("cylinder", |args: Map| {
-        options(&args, &["r", "h", "round"])?;
-        cylinder(
-            num_option(&args, "r", SIZE)?,
-            num_option(&args, "h", SIZE)?,
-            num_option(&args, "round", 0.0)?,
-        )
+    engine.register_fn("cone", |r1: Dynamic, r2: Dynamic, h: Dynamic| {
+        capped_cone(number(&r1)?, number(&r2)?, number(&h)?, 0.0)
     });
-
-    engine.register_fn("cone", || cone(SIZE, 0.0, SIZE));
-    engine.register_fn("cone", |r: Dynamic| cone(number(&r)?, 0.0, SIZE));
-    engine.register_fn("cone", |r: Dynamic, h: Dynamic| {
-        cone(number(&r)?, 0.0, number(&h)?)
-    });
-    engine.register_fn("cone", |args: Map| {
-        options(&args, &["r1", "r2", "h"])?;
-        cone(
-            num_option(&args, "r1", SIZE)?,
-            num_option(&args, "r2", 0.0)?,
-            num_option(&args, "h", SIZE)?,
-        )
-    });
+    engine.register_fn(
+        "cone",
+        |r1: Dynamic, r2: Dynamic, h: Dynamic, round: Dynamic| {
+            capped_cone(number(&r1)?, number(&r2)?, number(&h)?, number(&round)?)
+        },
+    );
 
     engine.register_fn("torus", || torus(SIZE, TAU));
     engine.register_fn("torus", |r: Dynamic| torus(number(&r)?, TAU));
@@ -196,10 +207,42 @@ fn opening(angle: f32) -> EvalResult<f32> {
     Ok(angle)
 }
 
-fn pie(radius: f32, angle: f32) -> EvalResult<Shape2> {
-    Ok(Shape2::Pie {
-        radius: positive(radius)?,
-        angle: opening(angle)?,
+fn pie(radius: f32, angle: f32, rounding: f32) -> EvalResult<Shape2> {
+    positive(radius)?;
+    opening(angle)?;
+    nonnegative(rounding)?;
+    if rounding == 0.0 || angle >= 6.283175 {
+        return Ok(Shape2::Pie { radius, angle });
+    }
+
+    // In the inset sector the outer arc is still centered at the origin.
+    // The shifted radial edge meets either the other edge or the inner arc.
+    let (sin, cos) = if angle == PI {
+        (1.0, 0.0)
+    } else {
+        (f64::from(angle) * 0.5).sin_cos()
+    };
+    let radius = f64::from(radius);
+    let half_plane_limit = if cos >= 0.0 { sin / (1.0 + sin) } else { 0.5 };
+    check_radii(&[rounding], (radius * half_plane_limit) as f32)?;
+    let round = f64::from(rounding);
+    let inset = radius - round;
+    let arc_along_edge = (inset * inset - round * round).max(0.0).sqrt();
+    let edge_start = if cos >= 0.0 {
+        [0.0, round / sin]
+    } else {
+        [-round * cos, round * sin]
+    };
+    let arc_end = [
+        (arc_along_edge * sin - round * cos).max(0.0),
+        arc_along_edge * cos + round * sin,
+    ];
+    Ok(Shape2::RoundedPie {
+        rounding,
+        inset_radius: inset as f32,
+        edge_direction: [sin as f32, cos as f32],
+        edge_start: edge_start.map(|v| v as f32),
+        arc_end: arc_end.map(|v| v as f32),
     })
 }
 
@@ -267,28 +310,44 @@ fn cube(size: [f32; 3], r: f32, edges: Option<[[f32; 4]; 3]>) -> EvalResult<Shap
     })
 }
 
-fn cylinder(radius: f32, height: f32, rounding: f32) -> EvalResult<Shape> {
-    let radius = positive(radius)?;
-    let height = positive(height)?;
-    check_radii(&[rounding], radius.min(height * 0.5))?;
-    Ok(Shape::Cylinder {
-        center: [0.0; 3],
-        radius,
-        height,
-        rounding,
-        material: Default::default(),
-    })
-}
-
-fn cone(bottom_radius: f32, top_radius: f32, height: f32) -> EvalResult<Shape> {
+fn capped_cone(
+    bottom_radius: f32,
+    top_radius: f32,
+    height: f32,
+    rounding: f32,
+) -> EvalResult<Shape> {
     nonnegative(bottom_radius)?;
     nonnegative(top_radius)?;
     positive(bottom_radius.max(top_radius))?;
-    Ok(Shape::Cone {
-        center: [0.0; 3],
-        bottom_radius,
-        top_radius,
-        height: positive(height)?,
+    positive(height)?;
+    check_radii(&[rounding], bottom_radius.max(top_radius).min(height * 0.5))?;
+
+    // Inset the caps and sloped side by the fillet radius. If the inset
+    // reaches the axis before a cap, that end of the core becomes an apex.
+    let height = f64::from(height);
+    let round = f64::from(rounding);
+    let bottom = f64::from(bottom_radius);
+    let top = f64::from(top_radius);
+    let slope = (top - bottom) / height;
+    let inset = round * slope.hypot(1.0);
+    let mut z = [-height * 0.5 + round, height * 0.5 - round];
+    let mut radii = [bottom + slope * round - inset, top - slope * round - inset];
+    if radii[0].max(radii[1]) < 0.0 {
+        return Err("形状に対して角丸の半径が大きすぎます".into());
+    }
+    for (end, radius) in z.iter_mut().zip(&mut radii) {
+        if *radius < 0.0 {
+            *end -= *radius / slope;
+            *radius = 0.0;
+        }
+    }
+    if z[0] > z[1] {
+        return Err("形状に対して角丸の半径が大きすぎます".into());
+    }
+    Ok(Shape::CappedCone {
+        radii: radii.map(|r| r as f32),
+        z: z.map(|end| end as f32),
+        rounding,
         material: Default::default(),
     })
 }
