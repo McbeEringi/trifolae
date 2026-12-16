@@ -69,3 +69,69 @@ fn extrude_profile(profile: Shape2, depth: f32) -> Shape {
         half_depth: depth * 0.5,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compile;
+
+    #[test]
+    fn align_centers_a_composite_shape_when_requested() {
+        let scene =
+            compile("(cube(4).move([3, 4, 5]) + cube(2).move([10, 4, 5])).align([0, 0, 0])")
+                .unwrap();
+        assert_eq!(scene.bounds(), ([-5.0, -2.0, -2.0], [5.0, 2.0, 2.0]));
+    }
+
+    #[test]
+    fn empty_align_keeps_position_and_outside_values_extrapolate() {
+        let source = "(cube(4).move([3, 4, 5]) + cube(2).move([10, 4, 5]))";
+        let original = compile(source).unwrap();
+        for align in [".align()", ".align(#{})"] {
+            let scene = compile(&format!("{source}{align}")).unwrap();
+            assert_eq!(scene.bounds(), original.bounds());
+            assert_eq!(scene.wgsl(), original.wgsl());
+        }
+
+        let scene = compile("cube([2, 4, 6]).move([10, 20, 30]).align(#{x: 2, z: -2})").unwrap();
+        let translated = compile("cube([2, 4, 6]).move([10, 20, 30]).move([-12, 0, -24])").unwrap();
+        assert_eq!(scene.bounds(), ([-3.0, 18.0, 3.0], [-1.0, 22.0, 9.0]));
+        assert_eq!(scene.wgsl(), translated.wgsl());
+        assert!(compile("cube(1e20).alignX(1e20)").is_err());
+    }
+
+    #[test]
+    fn align_uses_aabb_positions_and_preserves_unselected_axes() {
+        let scene = compile("cube([2, 4, 6]).move([10, 20, 30]).alignZ(-1)").unwrap();
+        assert_eq!(scene.bounds(), ([9.0, 18.0, 0.0], [11.0, 22.0, 6.0]));
+        let scene = compile("rect([2, 4]).align(#{x: -1, y: 1})").unwrap();
+        assert_eq!(scene.bounds(), ([0.0, -4.0, -0.5], [2.0, 0.0, 0.5]));
+        let scene = compile("cube([2, 4, 6]).align([0.5, 0, 0])").unwrap();
+        assert_eq!(scene.bounds(), ([-1.5, -2.0, -3.0], [0.5, 2.0, 3.0]));
+        assert!(compile("circle().align(#{z: 1})").is_err());
+    }
+
+    #[test]
+    fn align_skips_unit_components() {
+        let scene = compile("cube([2, 4, 6]).move([10, 20, 30]).align([(), 0, -1])").unwrap();
+        assert_eq!(scene.bounds(), ([9.0, -2.0, 0.0], [11.0, 2.0, 6.0]));
+        let scene =
+            compile("rect([2, 4]).move([10, 20]).align(#{x: 1, y: ()}).alignY(())").unwrap();
+        assert_eq!(scene.bounds(), ([-2.0, 18.0, -0.5], [0.0, 22.0, 0.5]));
+        let scene = compile("sphere(1).move([10, 20, 30]).align([(), (), ()])").unwrap();
+        assert_eq!(scene.bounds(), ([9.0, 19.0, 29.0], [11.0, 21.0, 31.0]));
+        assert!(compile("circle().align([parse_float(\"NaN\"), ()])").is_err());
+    }
+
+    #[test]
+    fn size_and_axis_getters_return_aabb_dimensions() {
+        let scene = compile(
+            "let a = cube([2, 4, 6]).move([10, 20, 30]);
+             let b = rect([3, 5]).move([7, 9]);
+             let s = a.size;
+             cube([s.x + b.width, s.y + b.size.y, s.z]).move([a.width, a.height, a.depth]);",
+        )
+        .unwrap();
+        assert_eq!(scene.bounds(), ([-0.5, -0.5, 3.0], [4.5, 8.5, 9.0]));
+        assert!(compile("cube(rect().depth)").is_err());
+    }
+}

@@ -35,6 +35,46 @@ macro_rules! register_axis {
     };
 }
 
+macro_rules! register_dimensions {
+    ($engine:expr, $shape:ty, $n:literal) => {
+        $engine.register_get("size", |shape: &mut $shape| -> EvalResult<Array> {
+            Ok(dimensions(shape.bounds())?
+                .into_iter()
+                .map(Dynamic::from_float)
+                .collect())
+        });
+        for (axis, name) in ["width", "height", "depth"]
+            .into_iter()
+            .take($n)
+            .enumerate()
+        {
+            $engine.register_get(name, move |shape: &mut $shape| -> EvalResult<f64> {
+                Ok(dimensions(shape.bounds())?[axis])
+            });
+        }
+    };
+}
+
+macro_rules! register_align {
+    ($engine:expr, $shape:ty, $axes:expr, $align:ident) => {
+        $engine.register_fn("align", |shape: $shape| shape);
+        $engine.register_fn("align", |shape: $shape, value: Dynamic| {
+            $align(shape, alignment_values(&value)?)
+        });
+        $engine.register_fn("align", |shape: $shape, args: Map| {
+            let axes = $axes;
+            options(&args, &axes)?;
+            let mut values = axes.map(|_| None);
+            for (value, axis) in values.iter_mut().zip(axes) {
+                if let Some(component) = args.get(axis) {
+                    *value = alignment_component(component)?;
+                }
+            }
+            $align(shape, values)
+        });
+    };
+}
+
 pub(super) fn register(engine: &mut Engine) {
     register_transform!(
         engine,
@@ -130,11 +170,15 @@ pub(super) fn register(engine: &mut Engine) {
     register_transform!(engine, Shape2, "offset", "value", number, 0.0, offset2);
     register_transform!(engine, Shape, "shell", "value", number, 0.0, shell3);
     register_transform!(engine, Shape2, "shell", "value", number, 0.0, shell2);
+    register_align!(engine, Shape, ["x", "y", "z"], align3);
+    register_align!(engine, Shape2, ["x", "y"], align2);
+    register_dimensions!(engine, Shape, 3);
+    register_dimensions!(engine, Shape2, 2);
 
-    for (i, (m, r, s, b, e)) in [
-        ("moveX", "rotateX", "scaleX", "bendX", "elongateX"),
-        ("moveY", "rotateY", "scaleY", "bendY", "elongateY"),
-        ("moveZ", "rotateZ", "scaleZ", "bendZ", "elongateZ"),
+    for (i, (m, r, s, b, e, a)) in [
+        ("moveX", "rotateX", "scaleX", "bendX", "elongateX", "alignX"),
+        ("moveY", "rotateY", "scaleY", "bendY", "elongateY", "alignY"),
+        ("moveZ", "rotateZ", "scaleZ", "bendZ", "elongateZ", "alignZ"),
     ]
     .into_iter()
     .enumerate()
@@ -144,11 +188,21 @@ pub(super) fn register(engine: &mut Engine) {
         register_axis!(engine, Shape, s, i, 1.0, 3, scale3);
         register_axis!(engine, Shape, b, i, 0.0, 3, bend3);
         register_axis!(engine, Shape, e, i, 0.0, 3, elongate3);
+        engine.register_fn(a, move |shape: Shape, value: Dynamic| {
+            let mut values = [None; 3];
+            values[i] = alignment_component(&value)?;
+            align3(shape, values)
+        });
         if i < 2 {
             register_axis!(engine, Shape2, m, i, 0.0, 2, translate2);
             register_axis!(engine, Shape2, s, i, 1.0, 2, scale2);
             register_axis!(engine, Shape2, b, i, 0.0, 2, bend2);
             register_axis!(engine, Shape2, e, i, 0.0, 2, elongate2);
+            engine.register_fn(a, move |shape: Shape2, value: Dynamic| {
+                let mut values = [None; 2];
+                values[i] = alignment_component(&value)?;
+                align2(shape, values)
+            });
         }
     }
 
@@ -210,6 +264,64 @@ macro_rules! coordinate_transform {
 
 coordinate_transform!(translate2, Shape2, Translate, offset, 2, 0.0);
 coordinate_transform!(translate3, Shape, Translate, offset, 3, 0.0);
+
+fn dimensions<const N: usize>((min, max): ([f32; N], [f32; N])) -> EvalResult<[f64; N]> {
+    if (0..N).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i]) {
+        return Err("形状の有効なAABBを取得できません".into());
+    }
+    Ok(std::array::from_fn(|i| {
+        f64::from(max[i]) - f64::from(min[i])
+    }))
+}
+
+fn alignment_component(value: &Dynamic) -> EvalResult<Option<f32>> {
+    if value.is_unit() {
+        return Ok(None);
+    }
+    number(value).map(Some)
+}
+
+fn alignment_values<const N: usize>(value: &Dynamic) -> EvalResult<[Option<f32>; N]> {
+    let values = array(value)?;
+    if values.len() != N {
+        return Err(format!("{N}要素のベクトルを指定してください").into());
+    }
+    let mut result = [None; N];
+    for (component, value) in result.iter_mut().zip(&values) {
+        *component = alignment_component(value)?;
+    }
+    Ok(result)
+}
+
+fn alignment_offset<const N: usize>(
+    bounds: ([f32; N], [f32; N]),
+    values: [Option<f32>; N],
+) -> EvalResult<[f32; N]> {
+    if values == [None; N] {
+        return Ok([0.0; N]);
+    }
+    let size = dimensions(bounds)?;
+    let offset = std::array::from_fn(|i| {
+        values[i].map_or(0.0, |value| {
+            let t = (f64::from(value) + 1.0) * 0.5;
+            -(f64::from(bounds.0[i]) + size[i] * t) as f32
+        })
+    });
+    if !offset.iter().all(|value| value.is_finite()) {
+        return Err("alignの移動量が大きすぎます".into());
+    }
+    Ok(offset)
+}
+
+fn align2(shape: Shape2, values: [Option<f32>; 2]) -> EvalResult<Shape2> {
+    let offset = alignment_offset(shape.bounds(), values)?;
+    translate2(shape, offset)
+}
+
+fn align3(shape: Shape, values: [Option<f32>; 3]) -> EvalResult<Shape> {
+    let offset = alignment_offset(shape.bounds(), values)?;
+    translate3(shape, offset)
+}
 
 fn check_scale(factors: &[f32]) -> EvalResult<()> {
     if factors.iter().any(|value| value.abs() <= f32::EPSILON) {

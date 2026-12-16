@@ -101,11 +101,12 @@
 | メソッド | 略記 | 説明 |
 |---|---|---|
 | `.mat(#{mat?<Mat2\|Mat3>=[1,0, 0,1]})` | `.mat()` `.mat(mat)` | 行列で座標を変換 |
-| `.translate(#{pos?<Vec2>=[0,0]})` | `.translate(pos)` `.move()` `.move(pos)` `.moveX()` `.moveX(pos[0])` `.moveY()` `.moveY(pos[1])` | 形状を移動 |
+| `.translate(#{pos?<Vec2>=[0,0]})` | `.tran ()で操作無しslate(pos)` `.move()` `.move(pos)` `.moveX()` `.moveX(pos[0])` `.moveY()` `.moveY(pos[1])` | 形状を移動 |
 | `.rotate(#{value?<Num>=0})` | `.rotate()` `.rotate(value)` | Z軸回りに回転 (rad) |
 | `.scale(#{value?<Num\|Vec2>=1})` | `.scale()` `.scale(value)` `.scaleX()` `.scaleX(value[0])` `.scaleY()` `.scaleY(value[1])` | 一様または軸別に拡大・縮小 |
 | `.bend(#{value?<Vec2>=[0,0]})` | `.bend()` `.bend(value)` `.bendX()` `.bendX(value[0])` `.bendY()` `.bendY(value[1])` | 座標に応じて回転 |
 | `.elongate(#{value?<Vec2>=[0,0]})` | `.elongate()` `.elongate(value)` `.elongateX()` `.elongateX(value[0])` `.elongateY()` `.elongateY(value[1])` | 符号を保って各軸に引き伸ばす |
+| `.align(#{x?<Num\|()>=(), y?<Num\|()>=()})` | `.align()` `.align([x,y])` `.alignX(x)` `.alignY(y)` | 原点位置を寸法に対して-1~1で指定する ()で操作無し |
 | `.linear_extrude(#{depth?<Num>=1})` | `.linear_extrude()` `.linear_extrude(depth)` | Z方向に直線押し出し |
 | `.rotate_extrude(#{offset?<Num>=0})` | `.rotate_extrude()` `.rotate_extrude(offset)` | Xを半径、Yを高さとしてZ軸回りに回転 |
 <!-- | `.domain(fn \|p:<VecN>\| -> p2<VecN>)` | 評価座標を変換 | -->
@@ -127,6 +128,7 @@
 | `.scale(#{value?<Num\|Vec3>=1})` | `.scale()` `.scale(value)` `.scaleX()` `.scaleX(value[0])` `.scaleY()` `.scaleY(value[1])` `.scaleZ()` `.scaleZ(value[2])` | 一様または軸別に拡大・縮小 |
 | `.bend(#{value?<Vec3>=[0,0,0]})` | `.bend()` `.bend(value)` `.bendX()` `.bendX(value[0])` `.bendY()` `.bendY(value[1])` `.bendZ()` `.bendZ(value[2])` | 座標に応じて回転 |
 | `.elongate(#{value?<Vec3>=[0,0,0]})` | `.elongate()` `.elongate(value)` `.elongateX()` `.elongateX(value[0])` `.elongateY()` `.elongateY(value[1])` `.elongateZ()` `.elongateZ(value[2])` | 符号を保って各軸に引き伸ばす |
+| `.align(#{x?<Num\|()>=(), y?<Num\|()>=(), z?<Num\|()>=()})` | `.align()` `.align([x,y,z])` `.alignX(x)` `.alignY(y)` `.alignZ(z)` | 原点位置を寸法に対して-1~1で指定する ()で操作無し |
 
 
 ## マテリアルメソッド
@@ -141,6 +143,13 @@
 
 アルファを含まない16進色と引数なしの`.color()`は既存の不透明度を保持する。RGBA配列とアルファを含む16進色は不透明度も設定する。
 
+## 寸法参照
+
+ゲッターとして実装
+
+| プロパティ | 略記 | 説明 |
+|---|---|---|
+| `.size -> VecN` | `.width` `.height` `.depth` | 形状のAABB寸法を取得 |
 ## smoothness()
 
 `smoothness(#{smoothness?<Num>=CLOSURE_SMOOTHNESS, shape<fn() -> SdfN>}) -> SdfN`

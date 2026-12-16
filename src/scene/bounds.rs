@@ -111,7 +111,7 @@ impl Shape2 {
 }
 
 impl Shape {
-    pub(super) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+    pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match self {
             Shape::Sphere { center, radius, .. } => {
                 (sub(*center, [*radius; 3]), add(*center, [*radius; 3]))
