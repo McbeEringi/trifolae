@@ -1,4 +1,4 @@
-async function exportInWorker(input, onProgress) {
+async function exportInWorker(input, onProgress, onPrint) {
   let worker;
   try {
     worker = new Worker(new URL("./stl-worker.js", import.meta.url), { type: "module" });
@@ -10,6 +10,7 @@ async function exportInWorker(input, onProgress) {
       worker.onmessage = ({ data }) => {
         switch (data.type) {
           case "progress": onProgress(data.progress); break;
+          case "rhai_log": onPrint(data.messages); break;
           case "done": resolve(data.bytes); break;
           case "unsupported": resolve(null); break;
           case "error": reject(new Error(data.message)); break;
@@ -24,7 +25,7 @@ async function exportInWorker(input, onProgress) {
   }
 }
 
-export function setupStlExport(engine, scene, download) {
+export function setupStlExport(engine, scene, download, onPrint) {
   const button = document.getElementById("stl-export");
   const dialog = document.getElementById("stl-options");
   const form = dialog.querySelector("form");
@@ -55,10 +56,10 @@ export function setupStlExport(engine, scene, download) {
       if (status.textContent !== label) status.textContent = label;
     };
     try {
-      let bytes = await exportInWorker(input, onProgress);
+      let bytes = await exportInWorker(input, onProgress, onPrint);
       if (!bytes) {
         if (!navigator.gpu) throw new Error("このブラウザでは WebGPU を利用できません。");
-        bytes = await engine.export_stl(input.source, input.cellSize, input.tolerance, onProgress);
+        bytes = await engine.export_stl(input.source, input.cellSize, input.tolerance, onProgress, onPrint);
       }
       const filename = input.name.replace(/\.rhai$/i, "") + ".stl";
       download(filename, bytes, "model/stl");

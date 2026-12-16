@@ -195,7 +195,11 @@ impl State {
         let size = window.inner_size();
         #[cfg(not(target_arch = "wasm32"))]
         let welcome_open = !scene_input.has_document();
-        let (scene, initial_scene_error) = match rhai_scene::compile(&scene_input.source().text) {
+        let (scene_result, print_output) =
+            rhai_scene::compile_with_output(&scene_input.source().text);
+        #[cfg(target_arch = "wasm32")]
+        crate::notify_rhai_output(print_output);
+        let (scene, initial_scene_error) = match scene_result {
             Ok(scene) => (scene, None),
             Err(error) => (
                 rhai_scene::compile(io::default_scene_source())
@@ -284,6 +288,8 @@ impl State {
 
         let mut logs = VecDeque::new();
         logs.push_back("アプリケーションを起動しました".to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        logs.extend(print_output);
         if let Some(error) = initial_scene_error {
             #[cfg(target_arch = "wasm32")]
             crate::notify_web("scene", &format!("シーン記述のエラー: {error}"));
@@ -294,6 +300,7 @@ impl State {
             eprintln!("起動時のシーンファイルを開けません: {error}");
             logs.push_back(format!("起動時のシーンファイルを開けません: {error}"));
         }
+        logs.drain(..logs.len().saturating_sub(256));
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("SDF uniforms and coordinate glyph atlas"),
@@ -489,7 +496,9 @@ impl State {
 
     fn push_log(&mut self, message: &str) {
         self.logs.push_back(message.to_string());
-        self.logs.truncate(256);
+        while self.logs.len() > 256 {
+            self.logs.pop_front();
+        }
         self.redraw_requested = true;
         self.fps_refresh_only = false;
     }

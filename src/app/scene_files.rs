@@ -45,7 +45,15 @@ impl State {
     }
 
     fn apply_current_scene(&mut self, fit: bool) -> bool {
-        let scene = match rhai_scene::compile(&self.scene_input.source().text) {
+        let (scene_result, print_output) =
+            rhai_scene::compile_with_output(&self.scene_input.source().text);
+        #[cfg(target_arch = "wasm32")]
+        crate::notify_rhai_output(print_output);
+        #[cfg(not(target_arch = "wasm32"))]
+        for message in print_output {
+            self.push_log(&message);
+        }
+        let scene = match scene_result {
             Ok(scene) => scene,
             Err(error) => {
                 eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");

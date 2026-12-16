@@ -14,7 +14,7 @@ self.onmessage = async ({ data: { source, cellSize, tolerance } }) => {
         lastPercent = percent;
         self.postMessage({ type: "progress", progress });
       }
-    });
+    }, messages => self.postMessage({ type: "rhai_log", messages }));
     self.postMessage({ type: "done", bytes }, [bytes.buffer]);
   } catch (error) {
     self.postMessage({ type: "error", message: String(error) });

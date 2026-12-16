@@ -4,6 +4,8 @@ mod primitives;
 mod transforms;
 mod values;
 
+use std::{cell::RefCell, collections::VecDeque};
+
 use rhai::{Array, Dynamic, Engine, EvalAltResult};
 
 use crate::scene::{Scene, Shape, Shape2};
@@ -12,10 +14,19 @@ type EvalResult<T> = Result<T, Box<EvalAltResult>>;
 
 thread_local! {
     static ENGINE: Engine = create_engine();
+    static PRINT_OUTPUT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
 fn create_engine() -> Engine {
     let mut engine = Engine::new();
+    engine.on_print(|message| {
+        PRINT_OUTPUT.with_borrow_mut(|output| {
+            if output.len() == 256 {
+                output.pop_front();
+            }
+            output.push_back(message.to_string());
+        });
+    });
     #[cfg(target_arch = "wasm32")]
     engine.set_max_operations(250_000);
     engine.register_type_with_name::<Shape>("Sdf3");
@@ -42,15 +53,28 @@ fn create_engine() -> Engine {
 }
 
 pub fn compile(source: &str) -> Result<Scene, String> {
+    let (result, output) = compile_with_output(source);
+    #[cfg(not(target_arch = "wasm32"))]
+    for message in output {
+        eprintln!("{message}");
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::notify_rhai_output(output);
+    result
+}
+
+pub(crate) fn compile_with_output(source: &str) -> (Result<Scene, String>, VecDeque<String>) {
     csg::reset_smoothness();
-    ENGINE
+    let result = ENGINE
         .with(|engine| engine.eval::<Dynamic>(source))
         .map_err(|error| format!("Rhai: {error}"))
         .and_then(|value| {
             into_scene_shape(value)
                 .map(Scene::new)
                 .map_err(|error| format!("Rhai: {error}"))
-        })
+        });
+    let output = PRINT_OUTPUT.with_borrow_mut(std::mem::take);
+    (result, output)
 }
 
 fn into_scene_shape(value: Dynamic) -> EvalResult<Shape> {
@@ -72,7 +96,17 @@ fn extrude_profile(profile: Shape2, depth: f32) -> Shape {
 
 #[cfg(test)]
 mod tests {
-    use super::compile;
+    use super::{compile, compile_with_output};
+
+    #[test]
+    fn captures_prints_in_order_even_when_evaluation_fails() {
+        let (scene, output) = compile_with_output(r#"print("first"); print(42); throw "stop";"#);
+        assert!(scene.is_err());
+        assert_eq!(output, ["first", "42"]);
+        let (scene, output) = compile_with_output("sphere(1)");
+        assert!(scene.is_ok());
+        assert!(output.is_empty());
+    }
 
     #[test]
     fn align_centers_a_composite_shape_when_requested() {

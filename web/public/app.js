@@ -16,6 +16,15 @@ const canvas = element("view");
 const resolution = element("resolution");
 const cameraIndicator = element("camera-indicator");
 const status = text => { element("status").textContent = text; };
+let rhaiOutput = [];
+function appendRhaiOutput(messages) {
+  const log = element("rhai-log");
+  const footer = log.parentElement;
+  const atEnd = footer.scrollHeight - footer.scrollTop - footer.clientHeight < 2;
+  rhaiOutput = rhaiOutput.concat(messages).slice(-256);
+  log.textContent = rhaiOutput.join("\n");
+  if (atEnd) footer.scrollTop = footer.scrollHeight;
+}
 const storageStatus = text => { element("storage").textContent = text; };
 
 let engine;
@@ -220,7 +229,7 @@ try {
   const wasm = await import("./wasm/trifolae_web_engine.js");
   await wasm.default();
   engine = wasm;
-  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download);
+  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download, appendRhaiOutput);
   shaderButton.disabled = false;
   viewportStarted = true;
   wasm.start_viewport(canvas, activeScene.name, text(), (event, message) => {
@@ -237,6 +246,9 @@ try {
       case "scene":
         sceneStatus = message;
         status(message);
+        break;
+      case "rhai_log":
+        appendRhaiOutput(message);
         break;
       case "error":
         viewportStarted = false;

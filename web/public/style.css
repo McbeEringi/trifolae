@@ -169,7 +169,7 @@ footer {
 }
 .camera-axis-tip:hover { background: #343d48; }
 .camera-axis-tip:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-#storage:empty, #status:empty, #stl-status:empty { display: none; }
+#storage:empty, #status:empty, #stl-status:empty, #rhai-log:empty { display: none; }
 #stl-options {
   max-width: calc(100% - 2rem);
   border: 1px solid #505d6e;
@@ -181,13 +181,14 @@ footer {
 #stl-options form { display: grid; gap: 0.75rem; }
 #stl-options label { display: grid; grid-template-columns: 1fr minmax(0, 7rem); align-items: center; gap: 0.75rem; }
 .dialog-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
-#status {
+#status, #rhai-log {
   flex: 1 1 12rem;
   margin: 0;
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#rhai-log { flex-basis: 100%; }
 
 @media (max-width: 650px) {
   main { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }

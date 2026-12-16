@@ -61,8 +61,13 @@ pub async fn export_stl(
     cell_size_mm: f32,
     simplify_mm: f32,
     on_progress: js_sys::Function,
+    on_print: Option<js_sys::Function>,
 ) -> Result<Vec<u8>, String> {
-    let scene = rhai_scene::compile(&source)?;
+    let (scene, output) = rhai_scene::compile_with_output(&source);
+    if let Some(callback) = on_print.filter(|_| !output.is_empty()) {
+        let _ = callback.call1(&JsValue::UNDEFINED, &rhai_output_array(output));
+    }
+    let scene = scene?;
     let mut output = std::io::Cursor::new(Vec::new());
     mesh_gpu::export_stl(
         &scene,
@@ -183,6 +188,18 @@ fn send_viewport_event(event: app::UserEvent) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn notify_web(event: &str, message: &str) {
     notify_web_value(event, &message.into());
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rhai_output_array(output: std::collections::VecDeque<String>) -> js_sys::Array {
+    output.into_iter().map(JsValue::from).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_rhai_output(output: std::collections::VecDeque<String>) {
+    if !output.is_empty() {
+        notify_web_value("rhai_log", &rhai_output_array(output));
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
