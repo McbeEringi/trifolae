@@ -57,18 +57,13 @@ impl ExportDialog {
     pub(crate) fn options(&self) -> Option<ExportOptions> {
         let cell_size_mm: f32 = self.cell_size.trim().parse().ok()?;
         let simplify_mm: f32 = self.tolerance.trim().parse().ok()?;
-        if !cell_size_mm.is_finite()
-            || cell_size_mm <= 0.0
-            || !simplify_mm.is_finite()
-            || simplify_mm < 0.0
-        {
-            return None;
-        }
-        Some(ExportOptions {
+        let options = ExportOptions {
             format: self.format,
             cell_size_mm,
             simplify_mm,
-        })
+        };
+        options.validate().ok()?;
+        Some(options)
     }
 
     pub(crate) fn show(

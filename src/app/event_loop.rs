@@ -1,7 +1,5 @@
 use crate::time::{Duration, Instant};
-use std::{
-    sync::{Arc, atomic::Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 use winit::{
     application::ApplicationHandler,
@@ -15,11 +13,13 @@ use winit::{
     raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle},
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-use {crate::io, std::path::PathBuf};
 #[cfg(target_os = "linux")]
 use crate::platform::linux::{desktop_theme, wayland_input};
+#[cfg(not(target_arch = "wasm32"))]
+use {crate::io, std::path::PathBuf};
 
+#[cfg(target_arch = "wasm32")]
+use super::ViewCommand;
 use super::{App, State, UserEvent, viewport::QUALITY_FADE_DURATION};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -177,12 +177,12 @@ impl ApplicationHandler<UserEvent> for App {
                 if size.width != state.config.width || size.height != state.config.height {
                     state.resize(size.width, size.height);
                 }
-                state.reset_camera_view();
+                state.apply_view_command(ViewCommand::ResetCamera);
                 state.window.request_redraw();
                 if let Some((input, fit)) = self.pending_web_scene.take() {
                     state.set_web_scene(input, fit);
                 }
-                let resolution = state.render_resolution_percent;
+                let resolution = state.view_status().render_resolution_percent;
                 self.state = Some(*state);
                 crate::notify_web("ready", &resolution.to_string());
             }
@@ -192,28 +192,9 @@ impl ApplicationHandler<UserEvent> for App {
                 _event_loop.exit();
             }
             #[cfg(target_arch = "wasm32")]
-            UserEvent::WebFit => {
+            UserEvent::View(command) => {
                 if let Some(state) = &mut self.state {
-                    state.reset_camera_view();
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            UserEvent::WebResolution(percent) => {
-                if let Some(state) = &mut self.state {
-                    state.set_render_resolution(percent);
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            UserEvent::WebZoom(log_delta) => {
-                if let Some(state) = &mut self.state {
-                    state.zoom_by_log(log_delta);
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            UserEvent::WebCameraView(view) => {
-                if let Some(state) = &mut self.state {
-                    state.interrupt_keyboard_camera_motion();
-                    state.set_camera_view(view);
+                    state.apply_view_command(command);
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -341,25 +322,10 @@ impl ApplicationHandler<UserEvent> for App {
             .into_iter()
             .find(|path| io::is_rhai_scene_file(path))
         {
-            match io::open_scene(path.clone()) {
-                Ok(scene_input) => {
-                    if let Some(state) = &mut self.state {
-                        state.install_scene_input(scene_input);
-                        state.open_external_editor(&path);
-                        state.file_drop_hovered = false;
-                    }
-                }
-                Err(error) => {
-                    eprintln!("ドロップしたシーンを開けません: {error}");
-                    if let Some(state) = &mut self.state {
-                        state.push_log(&format!("ドロップしたシーンを開けません: {error}"));
-                        state.file_drop_hovered = false;
-                        state.redraw_requested = true;
-                        state.fps_refresh_only = false;
-                        state.window.request_redraw();
-                    }
-                }
+            if let Some(state) = &mut self.state {
+                state.file_drop_hovered = false;
             }
+            self.open_received_scene(path);
         }
         let Some(state) = &mut self.state else {
             return;

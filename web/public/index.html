@@ -29,10 +29,12 @@
           <textarea id="source" aria-label="Rhai ソース" spellcheck="false" disabled></textarea>
         </div>
         <footer>
-          <span id="storage" role="status"></span>
-          <span id="stl-status" role="status"></span>
-          <pre id="status" role="status"></pre>
-          <pre id="rhai-log" aria-label="Rhai の出力"></pre>
+          <span id="stl-feedback" hidden>
+            <span id="stl-status" role="status"></span>
+            <progress id="stl-progress" max="100" aria-label="STL 書き出しの進捗" hidden></progress>
+            <button id="stl-cancel" type="button" aria-label="STL 書き出しを中断" hidden>中断</button>
+          </span>
+          <pre id="app-log" role="log" aria-label="Trifolae のログ"></pre>
         </footer>
       </section>
       <section class="preview" aria-label="3D プレビュー">
@@ -50,6 +52,16 @@
         <div class="dialog-actions">
           <button type="submit">生成</button>
           <button type="submit" value="cancel" formnovalidate>戻る</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="stl-main-thread" aria-labelledby="stl-main-thread-title" aria-describedby="stl-main-thread-description">
+      <form method="dialog">
+        <h2 id="stl-main-thread-title">メインスレッドで STL を書き出す</h2>
+        <p id="stl-main-thread-description">この環境では Worker で書き出せません。続行すると、生成中に画面更新や操作への応答が一時的に止まることがあります。</p>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel" autofocus>中止</button>
+          <button type="submit" value="export">続行</button>
         </div>
       </form>
     </dialog>

@@ -15,7 +15,7 @@ use crate::io;
 
 #[cfg(target_os = "windows")]
 use super::WindowsWindowRestore;
-use super::{App, CameraKey, CameraView};
+use super::{App, CameraKey, CameraView, ViewCommand};
 
 fn camera_key_for_event(event: &winit::event::KeyEvent, shift: bool) -> Option<CameraKey> {
     match &event.logical_key {
@@ -311,7 +311,7 @@ impl App {
                     match key {
                         "0" => {
                             if !event.repeat {
-                                state.reset_camera_view();
+                                state.apply_view_command(ViewCommand::ResetCamera);
                             }
                             true
                         }
@@ -324,7 +324,7 @@ impl App {
                                 "5" => CameraView::NegativeY,
                                 _ => CameraView::NegativeZ,
                             };
-                            state.set_camera_view(view);
+                            state.apply_view_command(ViewCommand::SelectCameraView(view));
                             true
                         }
                         #[cfg(not(target_arch = "wasm32"))]
@@ -356,8 +356,7 @@ impl App {
                     match &event.logical_key {
                         _ => match key.to_ascii_lowercase().as_str() {
                             "o" if !shift => {
-                                state.interrupt_keyboard_camera_motion();
-                                state.toggle_projection();
+                                state.apply_view_command(ViewCommand::ToggleProjection);
                                 true
                             }
                             _ => false,
@@ -411,7 +410,14 @@ impl App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => state.resize(size.width, size.height),
-            WindowEvent::RedrawRequested => state.render(),
+            WindowEvent::RedrawRequested => {
+                #[cfg(not(target_arch = "wasm32"))]
+                state.render();
+                #[cfg(target_arch = "wasm32")]
+                if state.render() {
+                    crate::notify_web_camera(state.view_status().camera);
+                }
+            }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state: ElementState::Pressed,
@@ -542,7 +548,7 @@ impl App {
                         }
                     }
                     MouseScrollDelta::LineDelta(_, vertical) if vertical.abs() >= 0.001 => {
-                        state.zoom_by_log(-vertical * 0.12);
+                        state.apply_view_command(ViewCommand::Zoom(-vertical * 0.12));
                     }
                     MouseScrollDelta::LineDelta(_, _) => {}
                 }
@@ -604,8 +610,7 @@ impl App {
                 }
             }
             WindowEvent::DoubleTapGesture { .. } => {
-                state.interrupt_keyboard_camera_motion();
-                state.toggle_projection();
+                state.apply_view_command(ViewCommand::ToggleProjection);
             }
             WindowEvent::Touch(touch) => state.handle_touch(touch),
             _ => {}

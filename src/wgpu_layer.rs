@@ -389,19 +389,3 @@ fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
     let t = ((value - start) / (end - start)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
-
-pub(crate) fn fit_distance_for_cube(
-    camera: Camera,
-    viewport_width: u32,
-    viewport_height: u32,
-    side_mm: f32,
-    fill: f32,
-) -> f32 {
-    let (right, up) = camera.screen_axes();
-    let projected_extent = |axis: [f32; 3]| side_mm * axis.into_iter().map(f32::abs).sum::<f32>();
-    let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
-    let aspect = viewport_width as f32 / viewport_height.max(1) as f32;
-    let vertical_distance = projected_extent(up) * focal_scale / (2.0 * fill);
-    let horizontal_distance = projected_extent(right) * focal_scale / (2.0 * aspect * fill);
-    vertical_distance.max(horizontal_distance)
-}

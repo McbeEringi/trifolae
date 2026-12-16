@@ -2,11 +2,7 @@ use std::sync::mpsc;
 
 use wgpu::util::DeviceExt;
 
-use crate::{
-    camera::{Camera, REFERENCE_CUBE_SIZE_MM},
-    scene::Scene,
-    shader, wgpu_layer, wgpu_util,
-};
+use crate::{camera::Camera, scene::Scene, shader, wgpu_layer, wgpu_util};
 
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
@@ -17,10 +13,22 @@ pub(crate) fn read_texture_rgba(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
 ) -> Result<Vec<u8>, String> {
+    let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("viewport capture readback commands"),
+    });
+    read_texture_rgba_with_encoder(device, queue, texture, encoder)
+}
+
+fn read_texture_rgba_with_encoder(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    mut encoder: wgpu::CommandEncoder,
+) -> Result<Vec<u8>, String> {
+    let width = texture.width();
+    let height = texture.height();
+    let format = texture.format();
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(format!("画像サイズは1〜{MAX_DIMENSION} pxにしてください"));
     }
@@ -36,9 +44,6 @@ pub(crate) fn read_texture_rgba(
         size: u64::from(padded_bytes_per_row) * u64::from(height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("viewport capture readback commands"),
     });
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -207,15 +212,6 @@ pub(crate) async fn capture_scene(
         view_formats: &[],
     });
     let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let unpadded_bytes_per_row = width * 4;
-    let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(256) * 256;
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("capture image readback"),
-        size: u64::from(padded_bytes_per_row) * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("SDF capture commands"),
     });
@@ -240,51 +236,7 @@ pub(crate) async fn capture_scene(
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &target,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bytes_per_row),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit(Some(encoder.finish()));
-
-    let slice = readback.slice(..);
-    let (sender, receiver) = mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|error| format!("GPU描画の完了待ちに失敗しました: {error}"))?;
-    receiver
-        .recv()
-        .map_err(|error| format!("GPU読み戻しに失敗しました: {error}"))?
-        .map_err(|error| format!("GPU画像を読み込めません: {error}"))?;
-
-    let mapped = slice
-        .get_mapped_range()
-        .map_err(|error| format!("GPU画像の読み戻し領域を取得できません: {error}"))?;
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for row in mapped.chunks_exact(padded_bytes_per_row as usize) {
-        rgba.extend_from_slice(&row[..unpadded_bytes_per_row as usize]);
-    }
-    drop(mapped);
-    readback.unmap();
+    let rgba = read_texture_rgba_with_encoder(&device, &queue, &target, encoder)?;
 
     let mut bytes = Vec::new();
     {
@@ -305,20 +257,12 @@ pub(crate) async fn capture_scene(
 }
 
 fn fitted_camera(scene: &Scene, width: u32, height: u32) -> Camera {
-    let mut camera = Camera::default();
     let (min, max) = scene.bounds();
-    let frame_size = (0..3)
-        .map(|axis| max[axis] - min[axis])
-        .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
-    camera.target = [
-        (min[0] + max[0]) * 0.5,
-        (min[1] + max[1]) * 0.5,
-        (min[2] + max[2]) * 0.5,
-    ];
-    camera.distance = wgpu_layer::fit_distance_for_cube(camera, width, height, frame_size, 0.72);
-    let focal = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
-    camera.ortho_half_height = camera.distance / focal;
-    camera
+    let camera = Camera {
+        target: std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5),
+        ..Camera::default()
+    };
+    camera.fit_scene((min, max), width, height)
 }
 
 pub(crate) fn parse_dimensions(args: &[String]) -> Result<(u32, u32), String> {

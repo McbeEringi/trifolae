@@ -7,6 +7,7 @@ self.onmessage = async ({ data: { source, cellSize, tolerance } }) => {
   }
   try {
     await init();
+    self.postMessage({ type: "started" });
     let lastPercent = -1;
     const bytes = await export_stl(source, cellSize, tolerance, progress => {
       const percent = Math.floor(progress * 100);

@@ -1,17 +1,64 @@
+use std::collections::VecDeque;
+
 use crate::time::Instant;
 
-use crate::{io, rhai_scene, shader, wgpu_layer};
+use crate::{io, rhai_scene, scene::Scene, shader, wgpu_layer};
 
-use super::State;
 #[cfg(not(target_arch = "wasm32"))]
 use super::UserEvent;
+use super::{State, ViewCommand};
+
+pub(super) struct PreparedScene {
+    pub scene: Scene,
+    pub functions: String,
+    pub shader: String,
+}
+
+#[derive(Debug)]
+pub(super) enum SceneLoadError {
+    Script(String),
+    Shader(String),
+}
+
+impl std::fmt::Display for SceneLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Script(error) => write!(f, "シーン記述のエラー: {error}"),
+            Self::Shader(error) => write!(f, "WESLシェーダーの生成に失敗: {error}"),
+        }
+    }
+}
+
+pub(super) fn prepare_scene(
+    source: &str,
+    previous_functions: Option<&str>,
+) -> (Result<PreparedScene, SceneLoadError>, VecDeque<String>) {
+    let (result, output) = rhai_scene::compile_with_output(source);
+    let prepared = result.map_err(SceneLoadError::Script).and_then(|scene| {
+        let functions = scene.wgsl();
+        let shader = shader::compose(previous_functions.unwrap_or(&functions), &functions)
+            .map_err(SceneLoadError::Shader)?;
+        Ok(PreparedScene {
+            scene,
+            functions,
+            shader,
+        })
+    });
+    (prepared, output)
+}
+
+struct SceneUpdate {
+    result: Result<(), SceneLoadError>,
+    output: VecDeque<String>,
+}
 
 impl State {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reload_scene_if_changed(&mut self) {
         match self.scene_input.poll_update() {
             Ok(Some(_)) => {
-                self.apply_current_scene(false);
+                let update = self.apply_current_scene(false);
+                self.report_scene_update(update, true);
             }
             Ok(None) => {}
             Err(error) => {
@@ -31,73 +78,74 @@ impl State {
         let message = format!("{}の監視を開始しました", self.scene_input.source().name);
         eprintln!("{message}");
         self.push_log(&message);
-        self.apply_current_scene(true);
+        let update = self.apply_current_scene(true);
+        self.report_scene_update(update, false);
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(super) fn set_web_scene(&mut self, input: io::SceneInput, fit: bool) {
         self.scene_input = input;
         self.web_fit_pending |= fit;
-        if self.apply_current_scene(self.web_fit_pending) {
+        let fit = self.web_fit_pending;
+        let update = self.apply_current_scene(fit);
+        if update.result.is_ok() {
             self.web_fit_pending = false;
-            crate::notify_web("scene", "");
         }
+        self.report_scene_update(update, !fit);
     }
 
-    fn apply_current_scene(&mut self, fit: bool) -> bool {
-        let (scene_result, print_output) =
-            rhai_scene::compile_with_output(&self.scene_input.source().text);
-        #[cfg(target_arch = "wasm32")]
-        crate::notify_rhai_output(print_output);
-        #[cfg(not(target_arch = "wasm32"))]
-        for message in print_output {
-            self.push_log(&message);
-        }
-        let scene = match scene_result {
-            Ok(scene) => scene,
-            Err(error) => {
-                eprintln!("シーン記述のエラー（前回の表示を維持）: {error}");
-                self.report_scene_error(&format!("シーン記述のエラー: {error}"));
-                return false;
-            }
-        };
-        let scene_function = scene.wgsl();
-        let shader_source = match shader::compose(&self.current_functions, &scene_function) {
-            Ok(source) => source,
-            Err(error) => {
-                eprintln!("WESLシェーダーの生成に失敗: {error}");
-                self.report_scene_error(&format!("WESLシェーダーの生成に失敗: {error}"));
-                return false;
-            }
-        };
-        self.pipeline = wgpu_layer::create_pipeline(
-            &self.device,
-            self.render_format,
-            &self.pipeline_layout,
-            &shader_source,
+    fn apply_current_scene(&mut self, fit: bool) -> SceneUpdate {
+        let (prepared, output) = prepare_scene(
+            &self.scene_input.source().text,
+            Some(&self.current_functions),
         );
-        self.current_functions = scene_function;
-        self.scene = scene;
-        self.camera.morph = 0.0;
-        self.morph_started = Instant::now();
-        if fit {
-            self.held_camera_keys.clear();
-            self.keyboard_camera_suppressed = false;
-            self.reset_camera_view();
-        } else {
-            let message = format!("{}を再読み込みしました", self.scene_input.source().name);
-            eprintln!("{message}");
-            self.push_log(&message);
-            self.update_camera();
-        }
-        true
+        let result = prepared.map(|prepared| {
+            self.pipeline = wgpu_layer::create_pipeline(
+                &self.device,
+                self.render_format,
+                &self.pipeline_layout,
+                &prepared.shader,
+            );
+            self.current_functions = prepared.functions;
+            self.scene = prepared.scene;
+            self.camera.morph = 0.0;
+            self.morph_started = Instant::now();
+            if fit {
+                self.held_camera_keys.clear();
+                self.keyboard_camera_suppressed = false;
+                self.apply_view_command(ViewCommand::ResetCamera);
+            } else {
+                self.update_camera();
+            }
+        });
+        SceneUpdate { result, output }
     }
 
-    fn report_scene_error(&mut self, message: &str) {
+    fn report_scene_update(&mut self, update: SceneUpdate, reloaded: bool) {
         #[cfg(target_arch = "wasm32")]
-        crate::notify_web("scene", message);
+        crate::notify_rhai_output(update.output);
         #[cfg(not(target_arch = "wasm32"))]
-        self.push_log(message);
+        for message in update.output {
+            self.push_log(&message);
+        }
+        match update.result {
+            Ok(()) => {
+                if reloaded {
+                    let message = format!("{}を再読み込みしました", self.scene_input.source().name);
+                    eprintln!("{message}");
+                    self.push_log(&message);
+                }
+                #[cfg(target_arch = "wasm32")]
+                crate::notify_web("scene", "");
+            }
+            Err(error) => {
+                eprintln!("{error}（前回の表示を維持）");
+                #[cfg(target_arch = "wasm32")]
+                crate::notify_web("scene", &error.to_string());
+                #[cfg(not(target_arch = "wasm32"))]
+                self.push_log(&error.to_string());
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -170,5 +218,30 @@ impl State {
             &self.pipeline_layout,
             &shader_source,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepares_initial_and_reloaded_scenes_with_script_output() {
+        let (initial, _) = prepare_scene("sphere(3);", None);
+        let initial = initial.unwrap();
+        assert!(initial.shader.contains("fn fs_main("));
+
+        let (invalid, output) = prepare_scene(
+            r#"print("before error"); throw "stop";"#,
+            Some(&initial.functions),
+        );
+        assert!(matches!(invalid, Err(SceneLoadError::Script(_))));
+        assert_eq!(output, ["before error"]);
+
+        let (edited, _) = prepare_scene("sphere(5);", Some(&initial.functions));
+        let edited = edited.unwrap();
+        assert_eq!(edited.scene.bounds(), ([-5.0; 3], [5.0; 3]));
+        assert_ne!(edited.functions, initial.functions);
+        assert!(edited.shader.contains("fn fs_main("));
     }
 }

@@ -176,15 +176,25 @@ pub(crate) fn run() {
             mesh::ExportFormat::Obj => ("obj", "OBJ"),
             mesh::ExportFormat::Stl => ("stl", "binary STL"),
         };
-        let scene = load_scene(&cli_scene_path);
         let path = PathBuf::from(format!("scene.{extension}"));
-        let options = mesh::ExportOptions {
-            format,
-            cell_size_mm,
-            simplify_mm,
-        };
-        let result = io::write_output(&path, |output| {
-            pollster::block_on(mesh::export_to_writer(&scene, options, output, &mut |_| {}))
+        let result = io::read_text(&cli_scene_path).and_then(|source| {
+            let job = mesh::ExportJob {
+                source: mesh::ExportSource::Rhai(&source),
+                options: mesh::ExportOptions {
+                    format,
+                    cell_size_mm,
+                    simplify_mm,
+                },
+            };
+            io::write_output(&path, |output| {
+                pollster::block_on(job.write_to(output, &mut |event| {
+                    if let mesh::ExportEvent::ScriptOutput(messages) = event {
+                        for message in messages {
+                            eprintln!("{message}");
+                        }
+                    }
+                }))
+            })
         });
         match result {
             Ok(summary) => println!(

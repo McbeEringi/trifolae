@@ -23,6 +23,32 @@ pub(crate) enum CameraView {
 }
 
 impl Camera {
+    pub(crate) fn fit_scene(
+        mut self,
+        (minimum, maximum): ([f32; 3], [f32; 3]),
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let side_mm = (0..3)
+            .map(|axis| {
+                let target = self.target[axis];
+                2.0 * (minimum[axis] - target)
+                    .abs()
+                    .max((maximum[axis] - target).abs())
+            })
+            .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
+        let (right, up) = self.screen_axes();
+        let extent = |axis: [f32; 3]| side_mm * axis.into_iter().map(f32::abs).sum::<f32>();
+        let focal_scale = 1.0 / (self.fov_degrees.to_radians() * 0.5).tan();
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        let fill = 0.72;
+        let vertical_distance = extent(up) * focal_scale / (2.0 * fill);
+        let horizontal_distance = extent(right) * focal_scale / (2.0 * aspect * fill);
+        self.distance = vertical_distance.max(horizontal_distance);
+        self.ortho_half_height = self.distance / focal_scale;
+        self
+    }
+
     pub(crate) fn screen_axes(self) -> ([f32; 3], [f32; 3]) {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();

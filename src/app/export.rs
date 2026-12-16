@@ -9,7 +9,7 @@ use std::{
 use crate::{
     egui_layer::{ExportDialog, ExportDialogAction},
     io,
-    mesh::{self, ExportOptions},
+    mesh::{ExportEvent, ExportJob, ExportOptions, ExportSource, MeshExportSummary},
 };
 
 use super::{State, TouchGesture, UserEvent};
@@ -126,18 +126,17 @@ impl State {
             options.format.label()
         ));
         std::thread::spawn(move || {
-            let mut report_progress = |value: f32| {
-                let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
-                progress.store(thousandths, Ordering::Relaxed);
+            let job = ExportJob {
+                source: ExportSource::Evaluated(&scene),
+                options,
             };
             let result = io::write_output(&path, |output| {
-                pollster::block_on(mesh::export_to_writer(
-                    &scene,
-                    options,
-                    output,
-                    &mut report_progress,
-                ))
-                .map(|summary| (summary.vertices, summary.faces))
+                pollster::block_on(job.write_to(output, &mut |event| {
+                    if let ExportEvent::Progress(value) = event {
+                        let thousandths = (value.clamp(0.0, 0.99) * 1000.0).round() as u32;
+                        progress.store(thousandths, Ordering::Relaxed);
+                    }
+                }))
             });
             if result.is_ok() {
                 progress.store(1000, Ordering::Relaxed);
@@ -156,13 +155,13 @@ impl State {
         path: PathBuf,
         options: ExportOptions,
         scene_input_revision: u64,
-        result: Result<(usize, usize), String>,
+        result: Result<MeshExportSummary, String>,
     ) {
         self.export_busy = false;
         self.export_progress = None;
         self.export_progress_percent = 0;
         match result {
-            Ok((vertices, faces)) => {
+            Ok(MeshExportSummary { vertices, faces }) => {
                 self.export_options = options;
                 if self.scene_input_revision == scene_input_revision {
                     self.export_path = Some(path.clone());

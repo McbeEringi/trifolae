@@ -109,12 +109,6 @@ async fn generate_mesh(
     emit: &mut dyn FnMut(&MeshTile) -> Result<(), String>,
 ) -> Result<(), String> {
     progress(0.0);
-    if !simplify_mm.is_finite() || simplify_mm < 0.0 {
-        return Err("simplification tolerance must be finite and nonnegative".into());
-    }
-    if !cell_size_mm.is_finite() || cell_size_mm <= 0.0 {
-        return Err("セルサイズは正の有限値（mm）で指定してください".into());
-    }
     let (mut minimum, mut maximum) = scene.bounds();
     let padding = cell_size_mm * 2.0;
     for axis in 0..3 {

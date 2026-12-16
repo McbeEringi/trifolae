@@ -14,6 +14,8 @@ mod camera;
 #[cfg(target_arch = "wasm32")]
 mod io;
 #[cfg(target_arch = "wasm32")]
+mod mesh;
+#[cfg(target_arch = "wasm32")]
 mod mesh_gpu;
 #[cfg(target_arch = "wasm32")]
 mod wgpu_layer;
@@ -62,23 +64,47 @@ pub async fn export_stl(
     simplify_mm: f32,
     on_progress: js_sys::Function,
     on_print: Option<js_sys::Function>,
+    signal: Option<web_sys::AbortSignal>,
 ) -> Result<Vec<u8>, String> {
-    let (scene, output) = rhai_scene::compile_with_output(&source);
-    if let Some(callback) = on_print.filter(|_| !output.is_empty()) {
-        let _ = callback.call1(&JsValue::UNDEFINED, &rhai_output_array(output));
+    use futures_util::future::{AbortHandle, Abortable};
+
+    let cancelled = || "STL の書き出しを中断しました".to_owned();
+    if signal.as_ref().is_some_and(web_sys::AbortSignal::aborted) {
+        return Err(cancelled());
     }
-    let scene = scene?;
     let mut output = std::io::Cursor::new(Vec::new());
-    mesh_gpu::export_stl(
-        &scene,
-        cell_size_mm,
-        simplify_mm,
-        &mut output,
-        &mut |progress| {
-            let _ = on_progress.call1(&JsValue::UNDEFINED, &progress.into());
+    let job = mesh::ExportJob {
+        source: mesh::ExportSource::Rhai(&source),
+        options: mesh::ExportOptions {
+            format: mesh::ExportFormat::Stl,
+            cell_size_mm,
+            simplify_mm,
         },
-    )
-    .await?;
+    };
+    let mut report = |event| match event {
+        mesh::ExportEvent::Progress(value) => {
+            let _ = on_progress.call1(&JsValue::UNDEFINED, &value.into());
+        }
+        mesh::ExportEvent::ScriptOutput(messages) => {
+            if let Some(callback) = &on_print {
+                let _ = callback.call1(&JsValue::UNDEFINED, &rhai_output_array(messages));
+            }
+        }
+    };
+    let export = job.write_to(&mut output, &mut report);
+    if let Some(signal) = signal {
+        let (handle, registration) = AbortHandle::new_pair();
+        let on_abort = Closure::<dyn FnMut()>::new(move || handle.abort());
+        let callback = on_abort.as_ref().unchecked_ref();
+        signal
+            .add_event_listener_with_callback("abort", callback)
+            .map_err(|_| "中断イベントを登録できません".to_owned())?;
+        let result = Abortable::new(export, registration).await;
+        let _ = signal.remove_event_listener_with_callback("abort", callback);
+        result.map_err(|_| cancelled())??;
+    } else {
+        export.await?;
+    }
     Ok(output.into_inner())
 }
 
@@ -108,6 +134,8 @@ thread_local! {
         const { std::cell::OnceCell::new() };
     static HOST_CALLBACK: std::cell::OnceCell<js_sys::Function> =
         const { std::cell::OnceCell::new() };
+    static REPORTED_CAMERA_ANGLES: std::cell::Cell<Option<[f32; 2]>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -139,13 +167,13 @@ pub fn update_scene(name: String, source: String, fit: bool) -> Result<(), Strin
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn fit_viewport() -> Result<(), String> {
-    send_viewport_event(app::UserEvent::WebFit)
+    send_view_command(app::ViewCommand::ResetCamera)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn set_render_resolution(percent: u32) -> Result<(), String> {
-    send_viewport_event(app::UserEvent::WebResolution(percent))
+    send_view_command(app::ViewCommand::SetRenderResolution(percent))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -154,7 +182,7 @@ pub fn zoom_viewport(log_delta: f32) -> Result<(), String> {
     if !log_delta.is_finite() {
         return Err("ズーム量が不正です".to_owned());
     }
-    send_viewport_event(app::UserEvent::WebZoom(log_delta.clamp(-1.0, 1.0)))
+    send_view_command(app::ViewCommand::Zoom(log_delta.clamp(-1.0, 1.0)))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -170,7 +198,12 @@ pub fn set_camera_view(axis: &str) -> Result<(), String> {
         "-Z" => NegativeZ,
         _ => return Err("カメラの軸が不正です".to_owned()),
     };
-    send_viewport_event(app::UserEvent::WebCameraView(view))
+    send_view_command(app::ViewCommand::SelectCameraView(view))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn send_view_command(command: app::ViewCommand) -> Result<(), String> {
+    send_viewport_event(app::UserEvent::View(command))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -204,6 +237,10 @@ fn notify_rhai_output(output: std::collections::VecDeque<String>) {
 
 #[cfg(target_arch = "wasm32")]
 fn notify_web_camera(camera: camera::Camera) {
+    let angles = [camera.yaw, camera.pitch];
+    if REPORTED_CAMERA_ANGLES.with(|reported| reported.replace(Some(angles))) == Some(angles) {
+        return;
+    }
     let ([rx, ry, rz], [ux, uy, uz]) = camera.screen_axes();
     let axes = js_sys::Float32Array::from(&[rx, ry, rz, ux, uy, uz][..]);
     notify_web_value("camera", axes.as_ref());

@@ -1,7 +1,5 @@
 use crate::time::{Duration, Instant};
 
-use crate::{camera::REFERENCE_CUBE_SIZE_MM, wgpu_layer};
-
 use super::{Camera, CameraKey, CameraView, State};
 
 const MIN_CAMERA_DISTANCE: f32 = 0.5;
@@ -24,29 +22,6 @@ fn shortest_angle(from: f32, to: f32) -> f32 {
     (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
-fn camera_with_scene_zoom(
-    mut camera: Camera,
-    (minimum, maximum): ([f32; 3], [f32; 3]),
-    width: u32,
-    height: u32,
-) -> Camera {
-    // Frame a cube centered on the target that encloses the scene, including
-    // scenes translated away from the origin.
-    let scene_size = (0..3)
-        .map(|axis| {
-            let target = camera.target[axis];
-            2.0 * (minimum[axis] - target)
-                .abs()
-                .max((maximum[axis] - target).abs())
-        })
-        .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
-    camera.distance =
-        wgpu_layer::fit_distance_for_cube(camera, width.max(1), height.max(1), scene_size, 0.72);
-    let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
-    camera.ortho_half_height = camera.distance / focal_scale;
-    camera
-}
-
 pub(super) fn scene_reset_camera(
     camera: Camera,
     bounds: ([f32; 3], [f32; 3]),
@@ -60,7 +35,7 @@ pub(super) fn scene_reset_camera(
         pitch: defaults.pitch,
         ..camera
     };
-    camera_with_scene_zoom(reset_pose, bounds, width, height)
+    reset_pose.fit_scene(bounds, width, height)
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ pub(crate) use export_dialog::{ExportDialog, ExportDialogAction};
 use std::collections::VecDeque;
 
 use crate::{
-    app::WelcomeAction,
+    app::{ViewCommand, ViewStatus, WelcomeAction},
     camera::{Camera, CameraView},
     io,
 };
@@ -63,34 +63,24 @@ pub(crate) fn show_file_drop_overlay(ctx: &egui::Context) {
 
 #[derive(Default)]
 pub(crate) struct PanelActions {
-    pub(crate) reset_camera: bool,
-    pub(crate) fps_limit: Option<u32>,
-    pub(crate) render_resolution_percent: Option<u32>,
-    pub(crate) fov_degrees: Option<f32>,
-    pub(crate) orthographic: Option<bool>,
-    pub(crate) show_guides: Option<bool>,
-    pub(crate) camera_view: Option<CameraView>,
+    pub(crate) view_commands: Vec<ViewCommand>,
     pub(crate) open_export_dialog: bool,
 }
 
 pub(crate) fn show_log_panel(
     ui: &mut egui::Ui,
-    fps: f32,
-    fps_limit: u32,
-    render_resolution_percent: u32,
+    view: ViewStatus,
     export_progress: Option<f32>,
     logs: &VecDeque<String>,
-    camera: Camera,
-    show_guides: bool,
     export_available: bool,
 ) -> (f32, PanelActions) {
     let mut actions = PanelActions::default();
     let panel_fill = ui.visuals().panel_fill;
-    let mut fov_degrees = camera.fov_degrees;
-    let mut guides = show_guides;
-    let mut orthographic = camera.orthographic;
-    let mut fps_limit = fps_limit as i32;
-    let mut render_resolution_percent = render_resolution_percent as i32;
+    let mut fov_degrees = view.camera.fov_degrees;
+    let mut guides = view.show_guides;
+    let mut orthographic = view.camera.orthographic;
+    let mut fps_limit = view.fps_limit as i32;
+    let mut render_resolution_percent = view.render_resolution_percent as i32;
     let panel = egui::Panel::bottom("log_panel")
         .resizable(true)
         .default_size(132.0)
@@ -106,7 +96,7 @@ pub(crate) fn show_log_panel(
                 ui.separator();
                 egui::global_theme_preference_buttons(ui);
                 ui.separator();
-                ui.label(format!("wgpu FPS {:.0}", fps));
+                ui.label(format!("wgpu FPS {:.0}", view.fps));
                 ui.separator();
                 let fps_slider = ui.add_sized(
                     [190.0, ui.spacing().interact_size.y],
@@ -122,7 +112,9 @@ pub(crate) fn show_log_panel(
                         .text("FPS上限"),
                 );
                 if fps_slider.changed() {
-                    actions.fps_limit = Some(fps_limit as u32);
+                    actions
+                        .view_commands
+                        .push(ViewCommand::SetFpsLimit(fps_limit as u32));
                 }
                 ui.separator();
                 let resolution_slider = ui.add_sized(
@@ -133,13 +125,17 @@ pub(crate) fn show_log_panel(
                         .text("描画解像度"),
                 );
                 if resolution_slider.changed() {
-                    actions.render_resolution_percent = Some(render_resolution_percent as u32);
+                    actions.view_commands.push(ViewCommand::SetRenderResolution(
+                        render_resolution_percent as u32,
+                    ));
                 }
                 ui.separator();
                 actions.open_export_dialog = ui
                     .add_enabled(export_available, egui::Button::new("書き出し…"))
                     .clicked();
-                actions.reset_camera = ui.button("カメラリセット").clicked();
+                if ui.button("カメラリセット").clicked() {
+                    actions.view_commands.push(ViewCommand::ResetCamera);
+                }
                 let slider = ui
                     .add_enabled_ui(!orthographic, |ui| {
                         ui.add_sized(
@@ -151,13 +147,17 @@ pub(crate) fn show_log_panel(
                     })
                     .inner;
                 if slider.changed() {
-                    actions.fov_degrees = Some(fov_degrees);
+                    actions
+                        .view_commands
+                        .push(ViewCommand::SetFovDegrees(fov_degrees));
                 }
                 if ui.checkbox(&mut orthographic, "正投影").changed() {
-                    actions.orthographic = Some(orthographic);
+                    actions
+                        .view_commands
+                        .push(ViewCommand::SetProjection(orthographic));
                 }
                 if ui.checkbox(&mut guides, "グリッド・軸").changed() {
-                    actions.show_guides = Some(guides);
+                    actions.view_commands.push(ViewCommand::SetGuides(guides));
                 }
             });
             ui.separator();

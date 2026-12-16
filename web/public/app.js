@@ -15,17 +15,19 @@ const fitButton = element("fit");
 const canvas = element("view");
 const resolution = element("resolution");
 const cameraIndicator = element("camera-indicator");
-const status = text => { element("status").textContent = text; };
-let rhaiOutput = [];
-function appendRhaiOutput(messages) {
-  const log = element("rhai-log");
-  const footer = log.parentElement;
+const appLog = element("app-log");
+let lastLogMessage;
+
+function appendLog(messages) {
+  const footer = appLog.parentElement;
   const atEnd = footer.scrollHeight - footer.scrollTop - footer.clientHeight < 2;
-  rhaiOutput = rhaiOutput.concat(messages).slice(-256);
-  log.textContent = rhaiOutput.join("\n");
+  for (const message of [].concat(messages).slice(-256)) {
+    appLog.append(`${message}\n`);
+    lastLogMessage = message;
+  }
+  while (appLog.childNodes.length > 256) appLog.firstChild.remove();
   if (atEnd) footer.scrollTop = footer.scrollHeight;
 }
-const storageStatus = text => { element("storage").textContent = text; };
 
 let engine;
 let viewportStarted = false;
@@ -55,7 +57,7 @@ function schedulePreview() {
       engine.update_scene(activeScene.name, text(), fitOnNextScene);
       fitOnNextScene = false;
     } catch (error) {
-      status(String(error));
+      appendLog(String(error));
     }
   }, 250);
 }
@@ -70,13 +72,16 @@ function changeDocument() {
 
 function queueSave() {
   const snapshot = { ...activeScene };
-  storageStatus("保存中…");
+  const savingRevision = revision;
+  const reportSaved = message => {
+    if (savingRevision === revision && lastLogMessage !== message) appendLog(message);
+  };
   // Queue saves in edit order so an earlier transaction cannot restore older text.
   saving = saving.then(
     () => saveScene(snapshot),
   ).then(
-    () => storageStatus("端末内に保存済み"),
-    () => storageStatus("端末内に保存できません"),
+    () => reportSaved("端末内に保存済み"),
+    () => reportSaved("端末内に保存できません"),
   );
 }
 
@@ -122,7 +127,7 @@ try {
   saved.scenes.forEach(rememberScene);
   restoredScene = scenes.get(saved.active) ?? saved.scenes[0];
 } catch {
-  storageStatus("端末内の保存データを読み込めません");
+  appendLog("端末内の保存データを読み込めません");
 }
 if (!restoredScene) {
   try {
@@ -130,7 +135,7 @@ if (!restoredScene) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     restoredScene = newScene("bontan.rhai", await response.text());
   } catch (error) {
-    console.warn("初期シーンの読み込みに失敗しました", error);
+    appendLog(`初期シーンの読み込みに失敗しました。 ${error}`);
     restoredScene = newScene("scene.rhai", DEFAULT_SCENE);
   }
 }
@@ -175,7 +180,7 @@ element("file").onchange = async ({ target }) => {
     const value = await file.text();
     if (requested === revision) selectScene(newScene(file.name, value));
   } catch {
-    status(`${file.name} を読み込めません。`);
+    appendLog(`${file.name} を読み込めません。`);
   }
 };
 element("save").onclick = () => download(activeScene.name, text());
@@ -188,14 +193,14 @@ shaderButton.onclick = () => {
       scene.free();
     }
   } catch (error) {
-    status(String(error));
+    appendLog(String(error));
   }
 };
 function viewportAction(action) {
   try {
     action();
   } catch (error) {
-    status(String(error));
+    appendLog(String(error));
   }
 }
 
@@ -223,19 +228,18 @@ canvas.addEventListener("wheel", event => {
   if (pixels) viewportAction(() => engine.zoom_viewport(pixels * 0.01));
 }, { capture: true, passive: false });
 
-let sceneStatus = "";
-status("WebGPU を初期化中…");
+appendLog("WebGPU を初期化中…");
 try {
   const wasm = await import("./wasm/trifolae_web_engine.js");
   await wasm.default();
   engine = wasm;
-  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download, appendRhaiOutput);
+  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download, appendLog);
   shaderButton.disabled = false;
   viewportStarted = true;
   wasm.start_viewport(canvas, activeScene.name, text(), (event, message) => {
     switch (event) {
       case "ready":
-        status(sceneStatus);
+        appendLog("WebGPU の初期化が完了しました。");
         fitButton.disabled = false;
         showResolution(message);
         resolution.disabled = false;
@@ -244,15 +248,14 @@ try {
         showCamera(message);
         break;
       case "scene":
-        sceneStatus = message;
-        status(message);
+        if (message) appendLog(message);
         break;
       case "rhai_log":
-        appendRhaiOutput(message);
+        appendLog(message);
         break;
       case "error":
         viewportStarted = false;
-        status(message);
+        appendLog(message);
         fitButton.disabled = true;
         resolution.disabled = true;
         cameraIndicator.hidden = true;
@@ -269,5 +272,5 @@ try {
   fitOnNextScene = false;
 } catch (error) {
   viewportStarted = false;
-  status(String(error));
+  appendLog(String(error));
 }

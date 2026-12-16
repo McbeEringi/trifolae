@@ -2,10 +2,17 @@ mod camera_controls;
 mod event_loop;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_ui;
 mod scene_files;
 mod touch;
+mod view;
 mod viewport;
 mod window_events;
+
+pub(crate) use view::ViewCommand;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use view::ViewStatus;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::egui_layer;
@@ -36,7 +43,7 @@ use crate::platform::linux::desktop_theme;
 use crate::platform::windows::precision_touchpad as windows_ptp;
 use crate::{
     camera::{Camera, CameraView},
-    io, rhai_scene, scene, shader, wgpu_layer, wgpu_util,
+    io, scene, wgpu_layer, wgpu_util,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -143,8 +150,6 @@ pub(crate) struct State {
     fps: f32,
     fps_limit: u32,
     render_resolution_percent: u32,
-    #[cfg(target_arch = "wasm32")]
-    reported_camera_angles: Option<[f32; 2]>,
     preview_valid: bool,
     full_resolution_valid: bool,
     quality_fade_started: Option<Instant>,
@@ -194,19 +199,23 @@ impl State {
         let size = window.inner_size();
         #[cfg(not(target_arch = "wasm32"))]
         let welcome_open = !scene_input.has_document();
-        let (scene_result, print_output) =
-            rhai_scene::compile_with_output(&scene_input.source().text);
+        let (prepared, print_output) = scene_files::prepare_scene(&scene_input.source().text, None);
         #[cfg(target_arch = "wasm32")]
         crate::notify_rhai_output(print_output);
-        let (scene, initial_scene_error) = match scene_result {
-            Ok(scene) => (scene, None),
+        let (prepared, initial_scene_error) = match prepared {
+            Ok(prepared) => (prepared, None),
             Err(error) => (
-                rhai_scene::compile(io::default_scene_source())
-                    .expect("compile built-in fallback scene"),
+                scene_files::prepare_scene(io::default_scene_source(), None)
+                    .0
+                    .expect("prepare built-in fallback scene"),
                 Some(error),
             ),
         };
-        let scene_function = scene.wgsl();
+        let scene_files::PreparedScene {
+            scene,
+            functions: scene_function,
+            shader: shader_source,
+        } = prepared;
         #[cfg(not(target_arch = "wasm32"))]
         let initial_scene_view_height = size
             .height
@@ -283,9 +292,9 @@ impl State {
         logs.extend(print_output);
         if let Some(error) = initial_scene_error {
             #[cfg(target_arch = "wasm32")]
-            crate::notify_web("scene", &format!("シーン記述のエラー: {error}"));
-            eprintln!("シーン記述のエラー（監視を継続し、前回表示用のシーンを表示）: {error}");
-            logs.push_back(format!("シーン記述のエラー: {error}"));
+            crate::notify_web("scene", &error.to_string());
+            eprintln!("{error}（既定のシーンを表示）");
+            logs.push_back(error.to_string());
         }
         if let Some(error) = startup_error {
             eprintln!("起動時のシーンファイルを開けません: {error}");
@@ -345,8 +354,6 @@ impl State {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader_source =
-            shader::compose(&scene_function, &scene_function).expect("compose WESL shader");
         let pipeline =
             wgpu_layer::create_pipeline(&device, render_format, &pipeline_layout, &shader_source);
         #[cfg(not(target_arch = "wasm32"))]
@@ -451,8 +458,6 @@ impl State {
             fps: 0.0,
             fps_limit: 60,
             render_resolution_percent: 50,
-            #[cfg(target_arch = "wasm32")]
-            reported_camera_angles: None,
             preview_valid: false,
             full_resolution_valid: false,
             quality_fade_started: None,
@@ -484,6 +489,25 @@ impl State {
         })
     }
 
+    fn pointer_over_ui(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.egui_ctx.is_pointer_over_egui()
+        }
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    fn viewport_background(&self) -> [u8; 3] {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let color = self.egui_ctx.global_style().visuals.panel_fill;
+            [color.r(), color.g(), color.b()]
+        }
+        #[cfg(target_arch = "wasm32")]
+        initial_background()
+    }
+
     fn push_log(&mut self, message: &str) {
         self.logs.push_back(message.to_string());
         while self.logs.len() > 256 {
@@ -498,13 +522,7 @@ pub(crate) enum UserEvent {
     #[cfg(target_arch = "wasm32")]
     WebReady(Result<Box<State>, String>),
     #[cfg(target_arch = "wasm32")]
-    WebFit,
-    #[cfg(target_arch = "wasm32")]
-    WebResolution(u32),
-    #[cfg(target_arch = "wasm32")]
-    WebZoom(f32),
-    #[cfg(target_arch = "wasm32")]
-    WebCameraView(CameraView),
+    View(ViewCommand),
     #[cfg(target_arch = "wasm32")]
     WebSceneChanged { input: io::SceneInput, fit: bool },
     #[cfg(not(target_arch = "wasm32"))]
@@ -516,7 +534,7 @@ pub(crate) enum UserEvent {
         path: PathBuf,
         options: mesh::ExportOptions,
         scene_input_revision: u64,
-        result: Result<(usize, usize), String>,
+        result: Result<mesh::MeshExportSummary, String>,
     },
     #[cfg(target_os = "linux")]
     WaylandPinch(f32, TouchPhase),
