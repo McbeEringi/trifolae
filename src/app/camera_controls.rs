@@ -1,8 +1,8 @@
 use crate::time::{Duration, Instant};
 
-use crate::wgpu_layer;
+use crate::{camera::REFERENCE_CUBE_SIZE_MM, wgpu_layer};
 
-use super::{Camera, CameraKey, CameraView, REFERENCE_CUBE_SIZE_MM, State};
+use super::{Camera, CameraKey, CameraView, State};
 
 const MIN_CAMERA_DISTANCE: f32 = 0.5;
 const MAX_CAMERA_DISTANCE: f32 = 5000.0;
@@ -24,26 +24,104 @@ fn shortest_angle(from: f32, to: f32) -> f32 {
     (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
+fn camera_with_scene_zoom(
+    mut camera: Camera,
+    (minimum, maximum): ([f32; 3], [f32; 3]),
+    width: u32,
+    height: u32,
+) -> Camera {
+    // Frame a cube centered on the target that encloses the scene, including
+    // scenes translated away from the origin.
+    let scene_size = (0..3)
+        .map(|axis| {
+            let target = camera.target[axis];
+            2.0 * (minimum[axis] - target)
+                .abs()
+                .max((maximum[axis] - target).abs())
+        })
+        .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
+    camera.distance =
+        wgpu_layer::fit_distance_for_cube(camera, width.max(1), height.max(1), scene_size, 0.72);
+    let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
+    camera.ortho_half_height = camera.distance / focal_scale;
+    camera
+}
+
+pub(super) fn scene_reset_camera(
+    camera: Camera,
+    bounds: ([f32; 3], [f32; 3]),
+    width: u32,
+    height: u32,
+) -> Camera {
+    let defaults = Camera::default();
+    let reset_pose = Camera {
+        target: defaults.target,
+        yaw: defaults.yaw,
+        pitch: defaults.pitch,
+        ..camera
+    };
+    camera_with_scene_zoom(reset_pose, bounds, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_fixes_the_pose_and_zooms_for_the_latest_bounds() {
+        let camera = Camera {
+            target: [20.0, 40.0, 60.0],
+            yaw: 1.0,
+            pitch: -0.5,
+            fov_degrees: 42.0,
+            orthographic: true,
+            morph: 0.4,
+            ..Camera::default()
+        };
+        let original = scene_reset_camera(camera, ([-10.0; 3], [10.0; 3]), 800, 600);
+        let shifted = scene_reset_camera(
+            camera,
+            ([90.0, -10.0, -10.0], [110.0, 10.0, 10.0]),
+            800,
+            600,
+        );
+        let defaults = Camera::default();
+        assert_eq!(shifted.target, [0.0; 3]);
+        assert_eq!((shifted.yaw, shifted.pitch), (defaults.yaw, defaults.pitch));
+        assert_eq!(shifted.fov_degrees, camera.fov_degrees);
+        assert_eq!(shifted.orthographic, camera.orthographic);
+        assert_eq!(shifted.morph, camera.morph);
+        assert!(shifted.distance > original.distance);
+        assert!(shifted.ortho_half_height > original.ortho_half_height);
+    }
+}
+
 impl State {
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn fit_camera_to_scene(&mut self) {
         let (minimum, maximum) = self.scene.bounds();
-        self.camera.target = std::array::from_fn(|axis| (minimum[axis] + maximum[axis]) * 0.5);
-        let scene_size = (0..3)
-            .map(|axis| maximum[axis] - minimum[axis])
-            .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
-        let scene_height = self.scene_view_height.min(self.config.height).max(1);
-        self.camera.distance = wgpu_layer::fit_distance_for_cube(
-            self.camera,
+        let camera = Camera {
+            target: std::array::from_fn(|axis| minimum[axis].midpoint(maximum[axis])),
+            ..self.camera
+        };
+        self.camera = camera_with_scene_zoom(
+            camera,
+            (minimum, maximum),
             self.config.width,
-            scene_height,
-            scene_size,
-            0.72,
+            self.scene_view_height.min(self.config.height),
         );
-        let focal_scale = 1.0 / (self.camera.fov_degrees.to_radians() * 0.5).tan();
-        self.camera.ortho_half_height = self.camera.distance / focal_scale;
-        self.camera.morph = 1.0;
-        self.reset_camera = self.camera;
         self.camera_target = self.camera;
+    }
+
+    pub(super) fn reset_camera_view(&mut self) {
+        self.interrupt_keyboard_camera_motion();
+        self.camera_target = scene_reset_camera(
+            self.camera,
+            self.scene.bounds(),
+            self.config.width,
+            self.scene_view_height.min(self.config.height),
+        );
+        self.update_camera();
     }
 
     pub(super) fn cancel_camera_inertia(&mut self) {
@@ -305,14 +383,6 @@ impl State {
         self.camera_target.yaw = self.camera.yaw + shortest_angle(self.camera.yaw, yaw);
         self.camera_target.pitch = pitch;
         self.cancel_camera_inertia();
-        self.update_camera();
-    }
-
-    pub(super) fn animate_camera_to(&mut self, target: Camera) {
-        self.cancel_camera_inertia();
-        self.camera_target = target;
-        self.camera.orthographic = target.orthographic;
-        self.camera.fov_degrees = target.fov_degrees;
         self.update_camera();
     }
 

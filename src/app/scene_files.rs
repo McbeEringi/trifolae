@@ -78,19 +78,18 @@ impl State {
         );
         self.current_functions = scene_function;
         self.scene = scene;
+        self.camera.morph = 0.0;
+        self.morph_started = Instant::now();
         if fit {
-            self.fit_camera_to_scene();
-            self.camera_target = self.camera;
             self.held_camera_keys.clear();
             self.keyboard_camera_suppressed = false;
+            self.reset_camera_view();
         } else {
             let message = format!("{}を再読み込みしました", self.scene_input.source().name);
             eprintln!("{message}");
             self.push_log(&message);
+            self.update_camera();
         }
-        self.camera.morph = 0.0;
-        self.morph_started = Instant::now();
-        self.update_camera();
         true
     }
 

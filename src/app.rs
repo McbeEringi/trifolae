@@ -35,7 +35,7 @@ use crate::platform::linux::desktop_theme;
 #[cfg(target_os = "windows")]
 use crate::platform::windows::precision_touchpad as windows_ptp;
 use crate::{
-    camera::{Camera, CameraView, REFERENCE_CUBE_SIZE_MM},
+    camera::{Camera, CameraView},
     io, rhai_scene, scene, shader, wgpu_layer, wgpu_util,
 };
 
@@ -114,7 +114,6 @@ pub(crate) struct State {
     morph_started: Instant,
     morph_duration: Duration,
     camera: Camera,
-    reset_camera: Camera,
     show_guides: bool,
     dragging: bool,
     panning: bool,
@@ -208,10 +207,6 @@ impl State {
             ),
         };
         let scene_function = scene.wgsl();
-        let (scene_min, scene_max) = scene.bounds();
-        let scene_frame_size = (0..3)
-            .map(|axis| scene_max[axis] - scene_min[axis])
-            .fold(REFERENCE_CUBE_SIZE_MM, f32::max);
         #[cfg(not(target_arch = "wasm32"))]
         let initial_scene_view_height = size
             .height
@@ -219,16 +214,12 @@ impl State {
             .max(1);
         #[cfg(target_arch = "wasm32")]
         let initial_scene_view_height = size.height.max(1);
-        let mut initial_camera = Camera::default();
-        initial_camera.distance = wgpu_layer::fit_distance_for_cube(
-            initial_camera,
+        let initial_camera = camera_controls::scene_reset_camera(
+            Camera::default(),
+            scene.bounds(),
             size.width,
             initial_scene_view_height,
-            scene_frame_size,
-            0.72,
         );
-        let initial_focal = 1.0 / (initial_camera.fov_degrees.to_radians() * 0.5).tan();
-        initial_camera.ortho_half_height = initial_camera.distance / initial_focal;
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window.clone())
@@ -431,7 +422,6 @@ impl State {
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),
             camera: initial_camera,
-            reset_camera: initial_camera,
             show_guides: true,
             dragging: false,
             panning: false,

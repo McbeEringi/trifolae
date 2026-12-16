@@ -442,8 +442,7 @@ impl State {
             self.update_camera();
         }
         if panel_actions.reset_camera {
-            self.interrupt_keyboard_camera_motion();
-            self.animate_camera_to(self.reset_camera);
+            self.reset_camera_view();
         }
         if let Some(fps_limit) = panel_actions.fps_limit {
             self.fps_limit = fps_limit;

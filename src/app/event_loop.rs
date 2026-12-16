@@ -177,8 +177,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if size.width != state.config.width || size.height != state.config.height {
                     state.resize(size.width, size.height);
                 }
-                state.fit_camera_to_scene();
-                state.update_camera();
+                state.reset_camera_view();
                 state.window.request_redraw();
                 if let Some((input, fit)) = self.pending_web_scene.take() {
                     state.set_web_scene(input, fit);

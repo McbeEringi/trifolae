@@ -16,7 +16,7 @@ macosの場合、CtrlはCmdとする
 
 |操作|キーバインド|説明|
 |---|---|---|
-|camera_reset|Ctrl+0|注視点、カメラ回転、ズームをリセットする|
+|camera_reset|Ctrl+0|注視点、カメラ回転、ズームをデフォルトに戻す|
 |camera_rotate_align_x_positive|Ctrl+1|注視点に対して+X方向にカメラを回転|
 |camera_rotate_align_y_positive|Ctrl+2|注視点に対して+Y方向にカメラを回転|
 |camera_rotate_align_z_positive|Ctrl+3|注視点に対して+Z方向にカメラを回転|

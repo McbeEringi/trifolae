@@ -310,7 +310,9 @@ impl App {
                 let handled = if primary {
                     match key {
                         "0" => {
-                            state.animate_camera_to(state.reset_camera);
+                            if !event.repeat {
+                                state.reset_camera_view();
+                            }
                             true
                         }
                         "1" | "2" | "3" | "4" | "5" | "6" => {
