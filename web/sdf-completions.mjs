@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 function parameters(text) {
-  return text.split(/,\s*(?=\w+(?:\[\]|\?)?<)/).flatMap(part => {
+  return text.split(/(?:,\s*|(?<=>)\s+)(?=\w+(?:\[\]|\?)?<)/).flatMap(part => {
     const match = /^(\w+)(\[\])?\??<(.+?)>(?:=(.*))?$/.exec(part.trim());
     if (!match) return [];
     const [, name, array, type, defaultValue] = match;

@@ -142,10 +142,12 @@ public fn sd_edge_round_box3(
 
 public fn sd_capped_cone_z(p: vec3<f32>, r_bottom: f32, r_top: f32, half_height: f32) -> f32 {
     let q = vec2<f32>(length(p.xy), p.z);
-    let k1 = vec2<f32>(r_top, half_height);
-    let k2 = vec2<f32>(r_bottom - r_top, 2.0 * half_height);
+    let bottom = vec2<f32>(r_bottom, -half_height);
+    let top = vec2<f32>(r_top, half_height);
+    let side = top - bottom;
     let ca = vec2<f32>(q.x - min(q.x, select(r_top, r_bottom, q.y < 0.0)), abs(q.y) - half_height);
-    let cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / max(dot(k2, k2), 1.0e-20), 0.0, 1.0);
+    let t = clamp(dot(q - bottom, side) / max(dot(side, side), 1.0e-20), 0.0, 1.0);
+    let cb = q - (bottom + side * t);
     let sign_value = select(1.0, -1.0, cb.x < 0.0 && ca.y < 0.0);
     return sign_value * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }

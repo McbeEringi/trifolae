@@ -15,14 +15,14 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("circle", || circle(SIZE));
     engine.register_fn("circle", |r: Dynamic| circle(number(&r)?));
     engine.register_fn("circle", |args: Map| {
-        options(&args, &["r"])?;
-        circle(num_option(&args, "r", SIZE)?)
+        options(&args, &["r", "d"])?;
+        circle(radius_option(&args, "r", "d", SIZE)?)
     });
     engine.register_fn("sphere", || sphere(SIZE));
     engine.register_fn("sphere", |r: Dynamic| sphere(number(&r)?));
     engine.register_fn("sphere", |args: Map| {
-        options(&args, &["r"])?;
-        sphere(num_option(&args, "r", SIZE)?)
+        options(&args, &["r", "d"])?;
+        sphere(radius_option(&args, "r", "d", SIZE)?)
     });
 
     engine.register_fn("pie", || pie(SIZE, PI, 0.0));
@@ -34,9 +34,9 @@ pub(super) fn register(engine: &mut Engine) {
         pie(number(&r)?, number(&angle)?, number(&round)?)
     });
     engine.register_fn("pie", |args: Map| {
-        options(&args, &["r", "angle", "round"])?;
+        options(&args, &["r", "d", "angle", "round"])?;
         pie(
-            num_option(&args, "r", SIZE)?,
+            radius_option(&args, "r", "d", SIZE)?,
             num_option(&args, "angle", PI)?,
             num_option(&args, "round", 0.0)?,
         )
@@ -105,26 +105,34 @@ pub(super) fn register(engine: &mut Engine) {
         cube(size, r, edges)
     });
 
-    for name in ["cylinder", "cone"] {
-        engine.register_fn(name, || capped_cone(SIZE, SIZE, SIZE, 0.0));
-        engine.register_fn(name, |args: Map| {
-            options(&args, &["r1", "r2", "h", "round"])?;
-            let r1 = num_option(&args, "r1", SIZE)?;
-            capped_cone(
-                r1,
-                num_option(&args, "r2", r1)?,
-                num_option(&args, "h", SIZE)?,
-                num_option(&args, "round", 0.0)?,
-            )
-        });
-    }
-    engine.register_fn("cylinder", |r1: Dynamic, h: Dynamic| {
-        let r1 = number(&r1)?;
-        capped_cone(r1, r1, number(&h)?, 0.0)
+    engine.register_fn("cylinder", || capped_cone(SIZE, SIZE, SIZE, 0.0));
+    engine.register_fn("cylinder", |args: Map| {
+        options(&args, &["r", "d", "h", "round"])?;
+        let radius = radius_option(&args, "r", "d", SIZE)?;
+        capped_cone(
+            radius,
+            radius,
+            num_option(&args, "h", SIZE)?,
+            num_option(&args, "round", 0.0)?,
+        )
     });
-    engine.register_fn("cylinder", |r1: Dynamic, h: Dynamic, round: Dynamic| {
-        let r1 = number(&r1)?;
-        capped_cone(r1, r1, number(&h)?, number(&round)?)
+    engine.register_fn("cylinder", |r: Dynamic, h: Dynamic| {
+        let radius = number(&r)?;
+        capped_cone(radius, radius, number(&h)?, 0.0)
+    });
+    engine.register_fn("cylinder", |r: Dynamic, h: Dynamic, round: Dynamic| {
+        let radius = number(&r)?;
+        capped_cone(radius, radius, number(&h)?, number(&round)?)
+    });
+    engine.register_fn("cone", || capped_cone(SIZE, 0.0, SIZE, 0.0));
+    engine.register_fn("cone", |args: Map| {
+        options(&args, &["r1", "r2", "d1", "d2", "h", "round"])?;
+        capped_cone(
+            radius_option(&args, "r1", "d1", SIZE)?,
+            radius_option(&args, "r2", "d2", 0.0)?,
+            num_option(&args, "h", SIZE)?,
+            num_option(&args, "round", 0.0)?,
+        )
     });
     engine.register_fn("cone", |r1: Dynamic, r2: Dynamic, h: Dynamic| {
         capped_cone(number(&r1)?, number(&r2)?, number(&h)?, 0.0)
@@ -142,9 +150,9 @@ pub(super) fn register(engine: &mut Engine) {
         torus(number(&r)?, number(&angle)?)
     });
     engine.register_fn("torus", |args: Map| {
-        options(&args, &["r", "angle"])?;
+        options(&args, &["r", "d", "angle"])?;
         torus(
-            num_option(&args, "r", SIZE)?,
+            radius_option(&args, "r", "d", SIZE)?,
             num_option(&args, "angle", TAU)?,
         )
     });
@@ -160,10 +168,10 @@ pub(super) fn register(engine: &mut Engine) {
         torus_knot(number(&r)?, number(&minor)?, winding(&pq)?)
     });
     engine.register_fn("torus_knot", |args: Map| {
-        options(&args, &["r_maj", "r_min", "p", "q"])?;
+        options(&args, &["r_maj", "d_maj", "r_min", "d_min", "p", "q"])?;
         torus_knot(
-            num_option(&args, "r_maj", SIZE)?,
-            num_option(&args, "r_min", 5.0)?,
+            radius_option(&args, "r_maj", "d_maj", SIZE)?,
+            radius_option(&args, "r_min", "d_min", 5.0)?,
             [
                 args.get("p").map_or(Ok(2), turns)?,
                 args.get("q").map_or(Ok(3), turns)?,
@@ -308,6 +316,16 @@ fn cube(size: [f32; 3], r: f32, edges: Option<[[f32; 4]; 3]>) -> EvalResult<Shap
         edges,
         material: Default::default(),
     })
+}
+
+fn radius_option(args: &Map, radius: &str, diameter: &str, default: f32) -> EvalResult<f32> {
+    if let Some(value) = args.get(diameter) {
+        if args.contains_key(radius) {
+            return Err(format!("{radius}と{diameter}はどちらか一方を指定してください").into());
+        }
+        return Ok(nonnegative(number(value)?)? * 0.5);
+    }
+    num_option(args, radius, default)
 }
 
 fn capped_cone(

@@ -99,6 +99,32 @@ mod tests {
     use super::{compile, compile_with_output};
 
     #[test]
+    fn primitive_diameters_are_equivalent_to_half_sized_radii() {
+        for (diameters, radii) in [
+            ("circle(#{d: 9})", "circle(4.5)"),
+            ("sphere(#{d: 9})", "sphere(4.5)"),
+            ("pie(#{d: 9, angle: 1.5, round: 1})", "pie(4.5, 1.5, 1)"),
+            ("torus(#{d: 9, angle: 1.5})", "torus(4.5, 1.5)"),
+            (
+                "torus_knot(#{d_maj: 9, d_min: 3, p: 3, q: 5})",
+                "torus_knot(4.5, 1.5, [3, 5])",
+            ),
+            (
+                "torus_knot(#{d_maj: 9, r_min: 2})",
+                "torus_knot(4.5, 2, [2, 3])",
+            ),
+        ] {
+            let from_diameter = compile(diameters).unwrap();
+            let from_radius = compile(radii).unwrap();
+            assert_eq!(from_diameter.bounds(), from_radius.bounds(), "{diameters}");
+            assert_eq!(from_diameter.wgsl(), from_radius.wgsl(), "{diameters}");
+        }
+        assert!(compile("circle(#{r: 4, d: 8})").is_err());
+        assert!(compile("torus_knot(#{r_min: 2, d_min: 4})").is_err());
+        assert!(compile("sphere(#{d: -1})").is_err());
+    }
+
+    #[test]
     fn pie_rounds_convex_corners_with_both_argument_forms() {
         let positional = compile("pie(10, PI() / 2, 1)").unwrap();
         let named = compile("pie(#{r: 10, angle: PI() / 2, round: 1})").unwrap();
@@ -119,16 +145,24 @@ mod tests {
     }
 
     #[test]
-    fn cylinder_and_cone_share_map_options_and_keep_their_positional_forms() {
+    fn cylinder_and_cone_use_distinct_defaults_and_accept_diameters() {
         let wgsl = |source| compile(source).unwrap().wgsl();
-        assert_eq!(wgsl("cylinder()"), wgsl("cone()"));
-        assert_eq!(wgsl("cylinder(4, 8)"), wgsl("cone(#{r1: 4, h: 8})"));
+        assert_eq!(wgsl("cylinder()"), wgsl("cylinder(10, 10)"));
+        assert_eq!(wgsl("cone()"), wgsl("cone(10, 0, 10)"));
         assert_eq!(wgsl("cylinder(4, 8, 1)"), wgsl("cone(4, 4, 8, 1)"));
         assert_eq!(
-            wgsl("cylinder(#{r1: 4, r2: 2, h: 8, round: 1})"),
+            wgsl("cylinder(#{d: 8, h: 8, round: 1})"),
+            wgsl("cylinder(4, 8, 1)")
+        );
+        assert_eq!(
+            wgsl("cone(#{d1: 8, d2: 4, h: 8, round: 1})"),
             wgsl("cone(4, 2, 8, 1)")
         );
-        assert_eq!(wgsl("cone(4, 0, 8)"), wgsl("cone(#{r1: 4, r2: 0, h: 8})"));
+        assert_eq!(wgsl("cone(4, 0, 8)"), wgsl("cone(#{r1: 4, h: 8})"));
+        assert_eq!(wgsl("cone(0, 4, 8)"), wgsl("cone(#{r1: 0, d2: 8, h: 8})"));
+        assert!(compile("cylinder(#{r1: 3})").is_err());
+        assert!(compile("cylinder(#{r: 4, d: 8})").is_err());
+        assert!(compile("cone(#{r2: 3, d2: 6})").is_err());
     }
 
     #[test]

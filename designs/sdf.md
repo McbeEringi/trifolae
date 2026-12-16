@@ -42,8 +42,8 @@
 ### solid
 | 関数 | 略記 | 説明 |
 |---|---|---|
-| `circle(#{r?<Num>=10})` | `circle()` `circle(r)` | 円 |
-| `pie(#{r?<Num>=10, angle?<Num>=PI(), round?<Num>=0})` | `pie()` `pie(r)` `pie(r, angle)` `pie(r, angle, round)` | 角丸付き扇形 |
+| `circle(#{r?<Num>=10, d?<Num>})` | `circle()` `circle(r)` | 円 |
+| `pie(#{r?<Num>=10, d?<Num>, angle?<Num>=PI(), round?<Num>=0})` | `pie()` `pie(r)` `pie(r, angle)` `pie(r, angle, round)` | 角丸付き扇形 |
 | `rect(#{size?<Num\|Vec2>=10, round?<Num\|Vec4>=0})` | `rect()` `rect(size)` `rect(size, round)` | 角丸付き矩形 |
 | `polygon(#{points[]<Vec2>})` | `polygon(points)` | 任意のポリゴン |
 
@@ -66,16 +66,17 @@
 ### solid
 | 関数 | 略記 | 説明 |
 |---|---|---|
-| `sphere(#{r?<Num>=10})` | `sphere()` `sphere(r)` | 球 |
+| `sphere(#{r?<Num>=10, d?<Num>})` | `sphere()` `sphere(r)` | 球 |
 | `cube(#{size?<Num\|Vec3>=10, r?<Num>=0, rx?<Num\|Vec4>=r, ry?<Num\|Vec4>=r, rz?<Num\|Vec4>=r})` | `cube()` `cube(size)` `cube(size, r)` `cube(size, rx, ry, rz)` | 角丸付き直方体。軸別の値はその軸に平行な辺に適用 |
-| `{cylinder,cone}(#{r1?<Num>=10, r2?<Num>=r1, h?<Num>=10, round?<Num>=0})` | `cylinder()` `cylinder(r1, h)` `cylinder(r1, h, round)` `cylinder(r1, h, round)` `cone()` `cone(r1, r2, h)` `cone(r1, r2, h, round)` | 円/円錐/円錐台|
+| `cylinder(#{r?<Num>=10, d?<Num> h?<Num>=10, round?<Num>=0})` | `cylinder()` `cylinder(r, h)` `cylinder(r, h, round)` `cylinder(r, h, round)` | 円柱 |
+| `cone(#{r1?<Num>=10, r2?<Num>=0, d1?<Num>, d2<Num>, h?<Num>=10, round?<Num>=0})` | `cone()` `cone(r1, r2, h)` `cone(r1, r2, h, round)` | 円錐/円錐台|
 
 ### no-volume
 | 関数 | 略記 | 説明 |
 |---|---|---|
 | `line(#{a?<Vec3>=[0,0,0], b?<Vec3>=[0,0,0], ra?<Num>=0, rb?<Num>=0})` | `line(b)` `line(a, b)` | 線分ab。ra、rbは両端の半径 |
-| `torus(#{r?<Num>=10, angle?<Num>=2*PI()})` | `torus()` `torus(r)` `torus(r, angle)` | XY平面上の円弧状の中心線。angleで弧の範囲を指定 |
-| `torus_knot(#{r_maj?<Num>=10, r_min?<Num>=5, p?<Uint>=2, q?<Uint>=3})` | `torus_knot()` `torus_knot([p,q])` `torus_knot(r_maj, [p,q])` `torus_knot(r_maj, r_min, [p,q])` | (p,q)型トーラス結び目 |
+| `torus(#{r?<Num>=10, d?<Num>, angle?<Num>=2*PI()})` | `torus()` `torus(r)` `torus(r, angle)` | XY平面上の円弧状の中心線。angleで弧の範囲を指定 |
+| `torus_knot(#{r_maj?<Num>=10, d_maj?<Num>, r_min?<Num>=5, d_min?<Num>, p?<Uint>=2, q?<Uint>=3})` | `torus_knot()` `torus_knot([p,q])` `torus_knot(r_maj, [p,q])` `torus_knot(r_maj, r_min, [p,q])` | (p,q)型トーラス結び目 |
 <!-- | `quad(a<Vec3>, b<Vec3>, c<Vec3>)` | 二次ベジェ曲線 | -->
 <!-- | `cubic(a<Vec3>, b<Vec3>, c<Vec3>, c<Vec3>)` | 三次ベジェ曲線 | -->
 
