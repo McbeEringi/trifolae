@@ -25,6 +25,11 @@
     </header>
     <main>
       <section class="editor" aria-label="Rhai エディタ">
+        <div id="editor-tools" role="group" aria-label="エディタ操作" hidden>
+          <button id="editor-search" type="button">検索</button>
+          <button id="editor-add-match" type="button">次の一致を追加</button>
+          <button id="editor-select-matches" type="button">一致をすべて選択</button>
+        </div>
         <div id="editor">
           <textarea id="source" aria-label="Rhai ソース" spellcheck="false" disabled></textarea>
         </div>

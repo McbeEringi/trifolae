@@ -1,5 +1,6 @@
 import { createCameraIndicator } from "./camera-indicator.js";
-import { completionCommand, completionTab, withSdfCompletions } from "./rhai-completion.js";
+import { attachEditorTools } from "./editor-tools.js";
+import { withSdfCompletions } from "./rhai-completion.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 import { setupStlExport } from "./stl-export.js";
 
@@ -148,15 +149,16 @@ Promise.all([
   import("https://cm.6ca.me/index.mjs"),
   import("./sdf-completions.js").catch(() => ({ default: [] })),
 ]).then(([cm, { default: completions }]) => {
-  const { EditorView, StreamLanguage, acceptCompletion, keymap, setup } = cm;
-  const startCompletion = cm.startCompletion ?? (keymap && completionCommand(keymap, "Ctrl-Space"));
+  const {
+    EditorView, EditorSelection, StreamLanguage, acceptCompletion, startCompletion, keymap, setup,
+  } = cm;
   editor = new EditorView({
     parent: element("editor"),
     doc: source.value,
     extensions: [
-      keymap ? completionTab(keymap, acceptCompletion) : [],
+      keymap.of([{ key: "Tab", run: acceptCompletion }]),
       setup,
-      StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, startCompletion)) : [],
+      StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, { EditorSelection, startCompletion })) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) changeDocument();
@@ -164,6 +166,7 @@ Promise.all([
     ],
   });
   source.hidden = true;
+  attachEditorTools(element("editor-tools"), editor, cm);
 }).catch(() => {
   // The textarea remains available when the editor host cannot be reached.
 });

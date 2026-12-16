@@ -43,6 +43,14 @@ section { min-width: 0; min-height: 0; }
 .editor, .preview { display: flex; flex-direction: column; }
 .preview-viewport { flex: 1; min-height: 0; position: relative; }
 .editor { border-right: 1px solid #394451; }
+#editor-tools:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  padding: 0.3rem 0.5rem;
+  background: #1c222a;
+}
 #editor {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -196,6 +204,15 @@ footer [role="status"], #app-log { font-family: monospace; }
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 650px), (any-pointer: coarse) {
+  #editor-tools button, #editor .cm-search button { min-height: 2.5rem; }
+  #editor .cm-search input[type="text"] {
+    min-height: 2.5rem;
+    max-width: 100%;
+    font-size: 1rem;
+  }
 }
 
 @media (max-width: 650px) {

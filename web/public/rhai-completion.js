@@ -111,10 +111,9 @@ function positionalArguments(overloads, index) {
   return [...candidates.values()];
 }
 
-function applyCall(view, completion, from, to) {
+function applyCall(view, completion, from, to, EditorSelection) {
   const { state } = view;
   const { main } = state.selection;
-  const selection = state.selection.constructor;
   const prefix = state.sliceDoc(from, to);
   const transaction = state.changeByRange(range => {
     const start = range.from + from - main.from;
@@ -125,18 +124,18 @@ function applyCall(view, completion, from, to) {
     const insert = opening ? completion.label : `${completion.label}()`;
     return {
       changes: { from: start, to: end + suffix.length, insert },
-      range: selection.cursor(start + completion.label.length + (opening?.length ?? 1)),
+      range: EditorSelection.cursor(start + completion.label.length + (opening?.length ?? 1)),
     };
   });
   view.dispatch({ ...transaction, scrollIntoView: true, userEvent: "input.complete" });
 }
 
-export function withSdfCompletions(options, startCompletion) {
+export function withSdfCompletions(options, { EditorSelection, startCompletion }) {
   const apply = (view, completion, from, to) => {
-    applyCall(view, completion, from, to);
+    applyCall(view, completion, from, to, EditorSelection);
     if (completion.positional.some(overload => overload[0]) &&
         /^\s*\)/.test(view.state.sliceDoc(view.state.selection.main.from))) {
-      startCompletion?.(view);
+      startCompletion(view);
     }
   };
   const functions = options.filter(option => option.type === "function")
@@ -179,16 +178,4 @@ export function withSdfCompletions(options, startCompletion) {
       },
     },
   };
-}
-
-export function completionCommand(keymap, key) {
-  return view => {
-    // Older bundles expose the keymap facet but not the completion commands.
-    const bindings = view.state.facet(keymap).find(map => map.some(binding => binding.key === "Ctrl-Space"));
-    return bindings?.find(binding => binding.key === key)?.run(view) ?? false;
-  };
-}
-
-export function completionTab(keymap, acceptCompletion) {
-  return keymap.of([{ key: "Tab", run: acceptCompletion ?? completionCommand(keymap, "Enter") }]);
 }
