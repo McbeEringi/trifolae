@@ -1,5 +1,4 @@
 import { createCameraIndicator } from "./camera-indicator.js";
-import { attachEditorTools } from "./editor-tools.js";
 import { withSdfCompletions } from "./rhai-completion.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 import { setupStlExport } from "./stl-export.js";
@@ -150,7 +149,7 @@ Promise.all([
   import("./sdf-completions.js").catch(() => ({ default: [] })),
 ]).then(([cm, { default: completions }]) => {
   const {
-    EditorView, EditorSelection, StreamLanguage, acceptCompletion, startCompletion, keymap, setup,
+    EditorView, EditorSelection, StreamLanguage, acceptCompletion, startCompletion, keymap, setup, touchPanel,
   } = cm;
   editor = new EditorView({
     parent: element("editor"),
@@ -158,6 +157,7 @@ Promise.all([
     extensions: [
       keymap.of([{ key: "Tab", run: acceptCompletion }]),
       setup,
+      touchPanel(),
       StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, { EditorSelection, startCompletion })) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
@@ -166,7 +166,6 @@ Promise.all([
     ],
   });
   source.hidden = true;
-  attachEditorTools(element("editor-tools"), editor, cm);
 }).catch(() => {
   // The textarea remains available when the editor host cannot be reached.
 });
