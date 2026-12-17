@@ -5,3 +5,4 @@ node_modules/
 public/app/wasm/
 public/app/bontan.rhai
 public/app/sdf-completions.js
+public/app/lsp/

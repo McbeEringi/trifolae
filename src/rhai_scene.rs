@@ -13,11 +13,15 @@ use crate::scene::{Scene, Shape, Shape2};
 type EvalResult<T> = Result<T, Box<EvalAltResult>>;
 
 thread_local! {
-    static ENGINE: Engine = create_engine();
+    static ENGINE: Engine = {
+        let mut engine = engine_with_scene_api();
+        values::read_swizzles(&mut engine);
+        engine
+    };
     static PRINT_OUTPUT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
-fn create_engine() -> Engine {
+pub(crate) fn engine_with_scene_api() -> Engine {
     let mut engine = Engine::new();
     engine.on_print(|message| {
         PRINT_OUTPUT.with_borrow_mut(|output| {
@@ -47,7 +51,6 @@ fn create_engine() -> Engine {
             })
             .collect()
     });
-    values::read_swizzles(&mut engine);
     csg::register(&mut engine);
     engine
 }

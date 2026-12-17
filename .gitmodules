@@ -1,0 +1,3 @@
+[submodule "web/vendor/rhai-lsp"]
+	path = web/vendor/rhai-lsp
+	url = https://github.com/rhaiscript/lsp.git
