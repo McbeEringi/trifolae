@@ -2,21 +2,15 @@ import { rhaiParser } from "./rhai-language.js";
 
 const literalDefault = /^(?:-?\d+(?:\.\d+)?|\[[-\d.,\s]+\])$/;
 
-// Follow the dimension of calls whose result is known from the API metadata.
-function scanArguments(source, findCallable) {
-  const tokens = /\/\/[^\n]*|\/\*|#+(?=")|"(?:\\.|""|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`])*`?|#\{|::|[_a-zA-Z]\w*|\S/g;
+// Track only delimiters, callees and map keys. Values can contain nested calls.
+function argumentPosition(source) {
+  const tokens = /\/\/[^\n]*|\/\*|#+(?=")|"(?:\\.|""|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`])*`?|#\{|[_a-zA-Z]\w*|\S/g;
   const stack = [];
   let previous = "";
   let beforePrevious = "";
-  let dimension;
-  let memberDimension;
-  let calleeReceiver;
   for (let match; (match = tokens.exec(source));) {
     let [token] = match;
-    if (token.startsWith("//")) {
-      if (tokens.lastIndex === source.length) return null;
-      continue;
-    }
+    if (token.startsWith("//")) continue;
     if (token === "/*") {
       const comments = /\/\*|\*\//g;
       comments.lastIndex = tokens.lastIndex;
@@ -34,37 +28,28 @@ function scanArguments(source, findCallable) {
       tokens.lastIndex = end + token.length + 1;
       token = '""';
     }
-    if (/^["'`]/.test(token) && tokens.lastIndex === source.length &&
-        (token.length < 2 || !token.endsWith(token[0]))) return null;
     const frame = stack.at(-1);
-    let resultDimension;
     if (token === "(") {
-      const name = /^[_a-zA-Z]\w*$/.test(previous) && !["fn", "::"].includes(beforePrevious)
+      const name = /^[_a-zA-Z]\w*$/.test(previous) && beforePrevious !== "fn"
         ? (beforePrevious === "." ? "." : "") + previous : "";
-      const callable = findCallable(name, calleeReceiver);
-      const result = callable?.resultDimension ?? (name.startsWith(".") && callable ? calleeReceiver : undefined);
-      stack.push({ open: token, callable, result, index: 0 });
+      stack.push({ open: token, name, index: 0 });
     } else if (token === "#{") {
-      const callable = previous === "(" ? frame?.callable : undefined;
-      stack.push({ open: token, callable, used: new Set() });
+      const name = previous === "(" ? frame?.name : "";
+      stack.push({ open: token, name, used: new Set() });
     } else if (token === "[" || token === "{") {
       stack.push({ open: token });
     } else if (token === ")" || token === "]" || token === "}") {
-      if (token === ")" && frame?.open === "(") resultDimension = frame.result;
       stack.pop();
     } else if (token === "," && frame?.open === "(") {
       frame.index++;
     } else if (token === ":" && frame?.used && ["#{", ","].includes(beforePrevious)) {
       frame.used.add(previous);
     }
-    calleeReceiver = previous === "." ? memberDimension : undefined;
-    memberDimension = token === "." ? dimension : undefined;
-    dimension = resultDimension;
     beforePrevious = previous;
     previous = token;
   }
   const frame = stack.at(-1);
-  return { memberDimension, position: frame?.callable && (previous === frame.open || previous === ",") ? frame : null };
+  return frame?.name && (previous === frame.open || previous === ",") ? frame : null;
 }
 
 function namedArguments(args, used, hasColon) {
@@ -145,58 +130,7 @@ function applyCall(view, completion, from, to, EditorSelection) {
   view.dispatch({ ...transaction, scrollIntoView: true, userEvent: "input.complete" });
 }
 
-export function createSdfCompletions(options) {
-  const callables = new Map([undefined, 2, 3].map(dimension => {
-    const entries = new Map();
-    for (const option of options) {
-      const variants = (option.variants ?? [option]).filter(variant =>
-        variant.receiver === undefined || dimension === undefined || variant.receiver === dimension);
-      if (!variants.length) continue;
-      const key = (option.type === "method" ? "." : "") + option.label;
-      entries.set(key, {
-        ...option,
-        info: variants.map(variant => variant.info).join("\n\n"),
-        named: variants.flatMap(variant => variant.named),
-        positional: variants.flatMap(variant => variant.positional),
-      });
-    }
-    return [dimension, entries];
-  }));
-  const functions = [...callables.get(undefined).values()].filter(option => option.type === "function");
-  const methods = new Map([...callables].map(([dimension, entries]) =>
-    [dimension, [...entries.values()].filter(option => option.type === "method")]));
-  const findCallable = (name, receiver) => callables.get(receiver).get(name);
-  return (before, after, explicit) => {
-    const prefix = /(?:[_a-zA-Z]\w*|-?\d+(?:\.\d*)?)$/.exec(before)?.[0] ?? "";
-    const from = before.length - prefix.length;
-    const prior = before.slice(0, from);
-    const scan = scanArguments(prior, findCallable);
-    if (!scan || prior.endsWith("..")) return null;
-    if (prior.endsWith(".")) {
-      return { from, options: methods.get(scan.memberDimension), kind: "member", validFor: /^\w*$/ };
-    }
-
-    const position = scan.position;
-    const callable = position?.callable;
-    if (callable && position.used && callable.named.length) {
-      const [rest, colon] = /^\w*([ \t]*:)?/.exec(after);
-      const to = before.length + rest.length - (colon?.length ?? 0);
-      return { from, to, options: namedArguments(callable.named, position.used, colon), kind: "named" };
-    }
-    if (callable && !position.used) {
-      const args = positionalArguments(callable.positional, position.index);
-      if (args.length) {
-        const suggestions = /^[_a-zA-Z]/.test(prefix) ? [...args, ...functions] : args;
-        return { from, options: suggestions, kind: "argument" };
-      }
-    }
-    if (!/^[_a-zA-Z]/.test(prefix) && !explicit) return null;
-    return { from, options: functions, validFor: /^\w*$/ };
-  };
-}
-
 export function withSdfCompletions(options, { EditorSelection, startCompletion }) {
-  const complete = createSdfCompletions(options);
   const apply = (view, completion, from, to) => {
     applyCall(view, completion, from, to, EditorSelection);
     if (completion.positional.some(overload => overload[0]) &&
@@ -204,6 +138,12 @@ export function withSdfCompletions(options, { EditorSelection, startCompletion }
       startCompletion(view);
     }
   };
+  const functions = options.filter(option => option.type === "function")
+    .map(option => ({ ...option, apply }));
+  const methods = options.filter(option => option.type === "method")
+    .map(option => ({ ...option, apply }));
+  const byName = new Map(options.map(option =>
+    [(option.type === "method" ? "." : "") + option.label, option]));
   return {
     ...rhaiParser,
     languageData: {
@@ -211,11 +151,30 @@ export function withSdfCompletions(options, { EditorSelection, startCompletion }
       autocomplete(context) {
         if (context.tokenBefore(["lineComment", "blockComment", "string", "character"])) return null;
 
-        const result = complete(context.state.sliceDoc(0, context.pos),
-          context.state.sliceDoc(context.pos, context.state.doc.lineAt(context.pos).to), context.explicit);
-        if (!result) return null;
-        return { ...result, options: result.options.map(option =>
-          option.positional ? { ...option, apply } : option) };
+        const prefix = context.matchBefore(/(?:[_a-zA-Z]\w*|-?\d+(?:\.\d*)?)$/);
+        const from = prefix?.from ?? context.pos;
+        const before = context.state.sliceDoc(Math.max(0, from - 2), from);
+        if (before.endsWith("..")) return null;
+        if (before.endsWith(".")) return { from, options: methods, validFor: /^\w*$/ };
+
+        const position = argumentPosition(context.state.sliceDoc(0, from));
+        const callable = byName.get(position?.name);
+        if (callable && position.used && callable.named.length) {
+          const lineEnd = context.state.doc.lineAt(context.pos).to;
+          const suffix = context.state.sliceDoc(context.pos, lineEnd);
+          const [rest, colon] = /^\w*(\s*:)?/.exec(suffix);
+          const to = context.pos + (colon ? rest.length - colon.length : rest.length);
+          return { from, to, options: namedArguments(callable.named, position.used, colon) };
+        }
+        if (callable && !position.used) {
+          const args = positionalArguments(callable.positional, position.index);
+          if (args.length) {
+            const suggestions = prefix && /^[_a-zA-Z]/.test(prefix.text) ? [...args, ...functions] : args;
+            return { from, options: suggestions };
+          }
+        }
+        if ((!prefix || !/^[_a-zA-Z]/.test(prefix.text)) && !context.explicit) return null;
+        return { from, options: functions, validFor: /^\w*$/ };
       },
     },
   };

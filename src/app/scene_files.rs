@@ -87,7 +87,6 @@ impl State {
         self.scene_input = input;
         self.web_fit_pending |= fit;
         let fit = self.web_fit_pending;
-        crate::notify_web("scene_start", "");
         let update = self.apply_current_scene(fit);
         if update.result.is_ok() {
             self.web_fit_pending = false;

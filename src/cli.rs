@@ -9,51 +9,8 @@ fn load_scene(path: &std::path::Path) -> scene::Scene {
     rhai_scene::compile(&source).expect("compile scene")
 }
 
-#[cfg(feature = "rhai-lsp-definitions")]
-fn write_lsp_definitions(path: &std::path::Path) -> std::io::Result<()> {
-    use std::any::type_name;
-
-    use crate::scene::{Shape, Shape2};
-    use rhai::{Array, Dynamic, EvalAltResult};
-
-    type EvalResult<T> = Result<T, Box<EvalAltResult>>;
-    // The current Rhai LSP suggests swizzle getters as standalone functions.
-    let mut engine = rhai_scene::engine_with_scene_api();
-    // Rhai 1.27 formats the Rust error type as the return type of fallible registrations.
-    for (rust, rhai) in [
-        (type_name::<EvalResult<Shape>>(), "Sdf3"),
-        (type_name::<EvalResult<Shape2>>(), "Sdf2"),
-        (type_name::<EvalResult<Array>>(), "array"),
-        (type_name::<EvalResult<Dynamic>>(), "?"),
-        (type_name::<EvalResult<f64>>(), "float"),
-        (type_name::<EvalResult<rhai::INT>>(), "int"),
-        (type_name::<EvalResult<bool>>(), "bool"),
-        (type_name::<EvalResult<String>>(), "String"),
-        (type_name::<EvalResult<()>>(), "()"),
-    ] {
-        engine.register_type_with_name_raw(rust, rhai);
-    }
-    let definitions = engine
-        .definitions()
-        .single_file()
-        .replace(" -> EvalAltResult>>;", " -> ?;");
-    std::fs::write(path, definitions)
-}
-
 pub(crate) fn run() {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
-    #[cfg(feature = "rhai-lsp-definitions")]
-    if args.first().is_some_and(|arg| arg == "--rhai-definitions") {
-        let [_, path] = args.as_slice() else {
-            eprintln!("usage: trifolae --rhai-definitions <path.d.rhai>");
-            std::process::exit(2);
-        };
-        if let Err(error) = write_lsp_definitions(std::path::Path::new(path)) {
-            eprintln!("Rhai 定義を書き出せません: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
     #[cfg(target_os = "windows")]
     if args.iter().any(|arg| {
         matches!(

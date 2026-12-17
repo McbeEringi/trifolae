@@ -5,9 +5,6 @@ edition = "2024"
 license = "MIT"
 description = "SDF+CSG parametric CAD"
 
-[features]
-rhai-lsp-definitions = ["rhai/metadata", "rhai/internals"]
-
 [package.metadata.bundle]
 name = "Trifolae"
 identifier = "me.6ca.trifolae"

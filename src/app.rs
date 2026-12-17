@@ -199,8 +199,6 @@ impl State {
         let size = window.inner_size();
         #[cfg(not(target_arch = "wasm32"))]
         let welcome_open = !scene_input.has_document();
-        #[cfg(target_arch = "wasm32")]
-        crate::notify_web("scene_start", "");
         let (prepared, print_output) = scene_files::prepare_scene(&scene_input.source().text, None);
         #[cfg(target_arch = "wasm32")]
         crate::notify_rhai_output(print_output);

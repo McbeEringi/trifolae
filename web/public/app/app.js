@@ -1,6 +1,5 @@
 import { createCameraIndicator } from "./camera-indicator.js";
 import { withSdfCompletions } from "./rhai-completion.js";
-import { rhaiParser } from "./rhai-language.js";
 import { loadWorkspace, saveScene } from "./storage.js";
 import { setupStlExport } from "./stl-export.js";
 
@@ -33,7 +32,6 @@ function appendLog(messages) {
 let engine;
 let viewportStarted = false;
 let editor;
-let sceneLsp;
 let timer;
 let revision = 0;
 let fitOnNextScene = true;
@@ -93,9 +91,7 @@ function selectScene(scene, save = true) {
   fitOnNextScene = true;
   replacing = true;
   try {
-    sceneLsp?.setScene(null);
     setText(scene.source);
-    sceneLsp?.setScene(scene);
   } finally {
     replacing = false;
   }
@@ -148,18 +144,13 @@ source.disabled = false;
 source.addEventListener("input", changeDocument);
 for (const id of ["scenes", "new", "open", "save"]) element(id).disabled = false;
 
-const useRhaiLsp = new URLSearchParams(location.search).get("lsp") === "1";
-
 Promise.all([
   import("https://cm.6ca.me/index.mjs"),
-  useRhaiLsp ? { default: [] } : import("./sdf-completions.js").catch(() => ({ default: [] })),
+  import("./sdf-completions.js").catch(() => ({ default: [] })),
 ]).then(([cm, { default: completions }]) => {
   const {
-    EditorView, EditorSelection, StreamLanguage, Compartment,
-    acceptCompletion, startCompletion, keymap, setup, touchPanel,
+    EditorView, EditorSelection, StreamLanguage, acceptCompletion, startCompletion, keymap, setup, touchPanel,
   } = cm;
-  const lspCompartment = useRhaiLsp && Compartment ? new Compartment() : null;
-  if (useRhaiLsp && !lspCompartment) appendLog("Rhai LSP には CodeMirror の Compartment が必要です。");
   editor = new EditorView({
     parent: element("editor"),
     doc: source.value,
@@ -167,41 +158,14 @@ Promise.all([
       keymap.of([{ key: "Tab", run: acceptCompletion }]),
       setup,
       touchPanel(),
-      lspCompartment?.of([]) ?? [],
-      StreamLanguage ? StreamLanguage.define(useRhaiLsp
-        ? rhaiParser : withSdfCompletions(completions, { EditorSelection, startCompletion })) : [],
+      StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, { EditorSelection, startCompletion })) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) changeDocument();
-        if (sceneLsp && update.transactions.some(transaction => transaction.isUserEvent("input.complete"))) {
-          const cursor = update.state.selection.main.head;
-          const line = update.state.doc.lineAt(cursor);
-          if (/\b\w+[ \t]*\($/.test(update.state.sliceDoc(line.from, cursor)) &&
-              /^[ \t]*\)/.test(update.state.sliceDoc(cursor, line.to))) {
-            queueMicrotask(() => {
-              if (sceneLsp && update.view.state === update.state) startCompletion(update.view);
-            });
-          }
-        }
       }),
     ],
   });
   source.hidden = true;
-  if (lspCompartment) {
-    Promise.all([
-      import("./rhai-lsp.js"),
-      import("https://cm.6ca.me/lsp-client.mjs"),
-    ]).then(([{ connectRhaiLsp }, lsp]) =>
-      connectRhaiLsp(editor, lspCompartment, lsp, error => {
-        sceneLsp = undefined;
-        appendLog(`Rhai LSP が切断されました。 ${error.message}`);
-      }),
-    ).then(connection => {
-      sceneLsp = connection;
-      sceneLsp.setScene(activeScene);
-      appendLog("Rhai LSP に接続しました。");
-    }).catch(error => appendLog(`Rhai LSP に接続できません。 ${error}`));
-  }
 }).catch(() => {
   // The textarea remains available when the editor host cannot be reached.
 });
@@ -284,10 +248,6 @@ try {
         break;
       case "camera":
         showCamera(message);
-        break;
-      case "scene_start":
-        appLog.replaceChildren();
-        lastLogMessage = undefined;
         break;
       case "scene":
         if (message) appendLog(message);

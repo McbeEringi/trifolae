@@ -7,7 +7,6 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "build:lsp": "node build-rhai-lsp.mjs",
     "dev": "node dev.mjs",
     "deploy": "npm run build && cf deploy ./public"
   },
