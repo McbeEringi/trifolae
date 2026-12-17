@@ -7,7 +7,6 @@ export default defineConfig({
     domains: ["trifolae.6ca.me"],
     workersDev: false,
     assets: {
-      basePath: "/app",
       htmlHandling: "force-trailing-slash",
     },
   },

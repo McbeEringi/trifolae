@@ -2,6 +2,8 @@
 
 `trifolae.6ca.me/app/` にブラウザ版を配信する Cloudflare Workers プロジェクト。`public/` に置いたファイルを Workers Static Assets で配信する。仕様は [DESIGN.md](DESIGN.md) を参照。
 
+`/` は [`public/_redirects`](public/_redirects) で `/app/` に一時リダイレクトする。トップページを用意するときはこのルールを削除し、`public/index.html` を追加する。
+
 ## ローカル開発
 
 Node.js、Bun、Rust を用意する。プレビューには WebGPU 対応のブラウザが必要。

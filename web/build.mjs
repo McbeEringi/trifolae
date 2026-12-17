@@ -19,10 +19,10 @@ run("cargo", [
 ]);
 run("wasm-bindgen", [
   `${target}/wasm32-unknown-unknown/release/trifolae_web_engine.wasm`,
-  "--target", "web", "--out-dir", "public/wasm", "--no-typescript",
+  "--target", "web", "--out-dir", "public/app/wasm", "--no-typescript",
   "--remove-name-section",
 ]);
 copyFileSync(
   new URL("../assets/bontan.rhai", import.meta.url),
-  new URL("public/bontan.rhai", import.meta.url),
+  new URL("public/app/bontan.rhai", import.meta.url),
 );

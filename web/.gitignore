@@ -2,6 +2,6 @@ node_modules/
 .cloudflare/
 .dev.vars*
 .env*
-public/wasm/
-public/bontan.rhai
-public/sdf-completions.js
+public/app/wasm/
+public/app/bontan.rhai
+public/app/sdf-completions.js
