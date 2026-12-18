@@ -63,7 +63,10 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_arch = "wasm32")]
         let attributes = {
             use winit::platform::web::WindowAttributesExtWebSys;
-            attributes.with_canvas(self.canvas.take())
+            attributes
+                .with_canvas(self.canvas.take())
+                .with_focusable(self.keyboard_shortcuts)
+                .with_prevent_default(self.keyboard_shortcuts)
         };
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),

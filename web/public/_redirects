@@ -1,1 +1,3 @@
-/ /app/ 302
+/ /app/alpha/ 302
+/app /app/alpha/ 302
+/app/ /app/alpha/ 302

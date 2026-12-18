@@ -8,6 +8,14 @@ use super::State;
 pub(super) const QUALITY_FADE_DURATION: Duration = Duration::from_millis(500);
 const FULL_RESOLUTION_IDLE_DELAY: Duration = Duration::from_millis(200);
 
+pub(super) fn preview_dimensions(width: u32, height: u32, percent: u32) -> (u32, u32) {
+    let percent = percent.clamp(20, 100);
+    (
+        width.saturating_mul(percent).div_ceil(100).max(1),
+        height.saturating_mul(percent).div_ceil(100).max(1),
+    )
+}
+
 impl State {
     pub(super) fn limited_frame_interval(&self) -> Option<Duration> {
         (self.fps_limit > 0).then(|| Duration::from_secs_f64(1.0 / self.fps_limit as f64))
@@ -104,11 +112,7 @@ impl State {
     }
 
     fn render_dimensions(&self, width: u32, height: u32) -> (u32, u32) {
-        let percent = self.render_resolution_percent.clamp(20, 100);
-        (
-            width.saturating_mul(percent).div_ceil(100).max(1),
-            height.saturating_mul(percent).div_ceil(100).max(1),
-        )
+        preview_dimensions(width, height, self.render_resolution_percent)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

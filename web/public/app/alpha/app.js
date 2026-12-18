@@ -1,7 +1,29 @@
 import { createCameraIndicator } from "./camera-indicator.js";
-import { withSdfCompletions } from "./rhai-completion.js";
-import { loadWorkspace, saveScene } from "./storage.js";
+import { createRhaiExtensions } from "../lib/editor.js";
+import { createViewport } from "../core/trifolae.js";
+import { compileShader } from "../core/export.js";
+import { createSceneStore } from "../lib/storage.js";
 import { setupStlExport } from "./stl-export.js";
+
+// Start installation before loading the CDN editor so its modules can be cached
+// by the service worker on the first visit.
+const offlineReady = navigator.serviceWorker?.register(new URL("../service-worker.js", import.meta.url), {
+  updateViaCache: "none",
+})
+  .then(registration => {
+    const worker = registration.installing;
+    if (registration.active || !worker) return;
+    return new Promise(resolve => {
+      function finish() {
+        if (worker.state !== "activated" && worker.state !== "redundant") return;
+        worker.removeEventListener("statechange", finish);
+        resolve();
+      }
+      worker.addEventListener("statechange", finish);
+      finish();
+    });
+  })
+  .catch(() => {});
 
 const DEFAULT_SCENE = `// Trifolae scene
 sphere(10);
@@ -29,13 +51,12 @@ function appendLog(messages) {
   if (atEnd) footer.scrollTop = footer.scrollHeight;
 }
 
-let engine;
-let viewportStarted = false;
+let viewport;
 let editor;
 let timer;
 let revision = 0;
 let fitOnNextScene = true;
-let saving = Promise.resolve();
+const sceneStore = createSceneStore();
 const scenes = new Map();
 let activeScene;
 let replacing = false;
@@ -52,9 +73,9 @@ const setText = value => {
 function schedulePreview() {
   clearTimeout(timer);
   timer = setTimeout(() => {
-    if (!viewportStarted) return;
+    if (!viewport) return;
     try {
-      engine.update_scene(activeScene.name, text(), fitOnNextScene);
+      viewport.setScene({ name: activeScene.name, source: text() }, { fitCamera: fitOnNextScene });
       fitOnNextScene = false;
     } catch (error) {
       appendLog(String(error));
@@ -71,15 +92,11 @@ function changeDocument() {
 }
 
 function queueSave() {
-  const snapshot = { ...activeScene };
   const savingRevision = revision;
   const reportSaved = message => {
     if (savingRevision === revision && lastLogMessage !== message) appendLog(message);
   };
-  // Queue saves in edit order so an earlier transaction cannot restore older text.
-  saving = saving.then(
-    () => saveScene(snapshot),
-  ).then(
+  sceneStore.saveScene(activeScene).then(
     () => reportSaved("端末内に保存済み"),
     () => reportSaved("端末内に保存できません"),
   );
@@ -123,7 +140,7 @@ function download(filename, contents, type = "text/plain;charset=utf-8") {
 
 let restoredScene;
 try {
-  const saved = await loadWorkspace();
+  const saved = await sceneStore.loadWorkspace();
   saved.scenes.forEach(rememberScene);
   restoredScene = scenes.get(saved.active) ?? saved.scenes[0];
 } catch {
@@ -144,21 +161,15 @@ source.disabled = false;
 source.addEventListener("input", changeDocument);
 for (const id of ["scenes", "new", "open", "save"]) element(id).disabled = false;
 
-Promise.all([
-  import("https://cm.6ca.me/index.mjs"),
-  import("./sdf-completions.js").catch(() => ({ default: [] })),
-]).then(([cm, { default: completions }]) => {
-  const {
-    EditorView, EditorSelection, StreamLanguage, acceptCompletion, startCompletion, keymap, setup, touchPanel,
-  } = cm;
+Promise.resolve(offlineReady).then(() => import("https://cm.6ca.me/index.mjs")).then(cm => {
+  const { EditorView, setup, touchPanel } = cm;
   editor = new EditorView({
     parent: element("editor"),
     doc: source.value,
     extensions: [
-      keymap.of([{ key: "Tab", run: acceptCompletion }]),
+      ...createRhaiExtensions(cm),
       setup,
       touchPanel(),
-      StreamLanguage ? StreamLanguage.define(withSdfCompletions(completions, { EditorSelection, startCompletion })) : [],
       EditorView.contentAttributes.of({ "aria-label": "Rhai ソース" }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) changeDocument();
@@ -186,14 +197,11 @@ element("file").onchange = async ({ target }) => {
   }
 };
 element("save").onclick = () => download(activeScene.name, text());
-shaderButton.onclick = () => {
+shaderButton.onclick = async () => {
+  const name = activeScene.name;
   try {
-    const scene = engine.compile(text());
-    try {
-      download(activeScene.name.replace(/\.rhai$/i, "") + ".wgsl", scene.take_shader());
-    } finally {
-      scene.free();
-    }
+    const shader = await compileShader(text());
+    download(name.replace(/\.rhai$/i, "") + ".wgsl", shader);
   } catch (error) {
     appendLog(String(error));
   }
@@ -213,66 +221,38 @@ function showResolution(percent) {
   resolution.setAttribute("aria-valuetext", label);
 }
 
-fitButton.onclick = () => viewportAction(() => engine.fit_viewport());
+fitButton.onclick = () => viewportAction(() => viewport.resetCamera());
 resolution.oninput = () => {
   showResolution(resolution.value);
-  viewportAction(() => engine.set_render_resolution(resolution.valueAsNumber));
+  viewportAction(() => viewport.setPreviewResolution(resolution.valueAsNumber));
 };
 const showCamera = createCameraIndicator(cameraIndicator, axis =>
-  viewportAction(() => engine.set_camera_view(axis)));
-canvas.addEventListener("wheel", event => {
-  if (!viewportStarted || !event.ctrlKey) return;
-  event.preventDefault();
-  // Do not let winit also interpret this gesture as a two-finger scroll.
-  event.stopImmediatePropagation();
-  const mode = event.deltaMode;
-  const pixels = event.deltaY * (mode === 1 ? 16 : mode === 2 ? canvas.clientHeight : 1);
-  if (pixels) viewportAction(() => engine.zoom_viewport(pixels * 0.01));
-}, { capture: true, passive: false });
-
+  viewportAction(() => viewport.setCameraAxis(axis)));
 appendLog("WebGPU を初期化中…");
+setupStlExport(() => ({ name: activeScene.name, source: text() }), download, appendLog);
+shaderButton.disabled = false;
 try {
-  const wasm = await import("./wasm/trifolae_web_engine.js");
-  await wasm.default();
-  engine = wasm;
-  setupStlExport(wasm, () => ({ name: activeScene.name, source: text() }), download, appendLog);
-  shaderButton.disabled = false;
-  viewportStarted = true;
-  wasm.start_viewport(canvas, activeScene.name, text(), (event, message) => {
-    switch (event) {
-      case "ready":
-        appendLog("WebGPU の初期化が完了しました。");
-        fitButton.disabled = false;
-        showResolution(message);
-        resolution.disabled = false;
-        break;
-      case "camera":
-        showCamera(message);
-        break;
-      case "scene":
-        if (message) appendLog(message);
-        break;
-      case "rhai_log":
-        appendLog(message);
-        break;
-      case "error":
-        viewportStarted = false;
-        appendLog(message);
-        fitButton.disabled = true;
-        resolution.disabled = true;
-        cameraIndicator.hidden = true;
-        break;
-      case "new":
-        element("new").click();
-        break;
-      case "open":
-        element("open").click();
-        break;
-    }
-  });
-  clearTimeout(timer);
+  const startingRevision = revision;
   fitOnNextScene = false;
+  viewport = await createViewport(canvas, {
+    scene: { name: activeScene.name, source: text() },
+    onCameraChange: showCamera,
+    onSceneResult: ({ error }) => { if (error) appendLog(error); },
+    onLog: appendLog,
+    onError(error) {
+      viewport = undefined;
+      appendLog(error.message);
+      fitButton.disabled = true;
+      resolution.disabled = true;
+      cameraIndicator.hidden = true;
+    },
+    onFileCommand: command => element(command).click(),
+  });
+  appendLog("WebGPU の初期化が完了しました。");
+  fitButton.disabled = false;
+  showResolution(viewport.initialPreviewResolution);
+  resolution.disabled = false;
+  if (revision !== startingRevision) schedulePreview();
 } catch (error) {
-  viewportStarted = false;
   appendLog(String(error));
 }

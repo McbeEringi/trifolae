@@ -80,6 +80,6 @@ export function generateSdfCompletions() {
     ...entry, info: Array.from(documentation).join("\n\n"),
     named: Array.from(named.values()), positional: Array.from(positional.values()),
   }));
-  writeFileSync(new URL("public/app/sdf-completions.js", import.meta.url),
+  writeFileSync(new URL("public/app/lib/sdf-completions.js", import.meta.url),
     `export default ${JSON.stringify(options, null, 2)};\n`);
 }

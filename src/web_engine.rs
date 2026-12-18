@@ -144,12 +144,17 @@ pub fn start_viewport(
     canvas: web_sys::HtmlCanvasElement,
     name: String,
     source: String,
+    keyboard_shortcuts: bool,
     callback: js_sys::Function,
 ) -> Result<(), String> {
     HOST_CALLBACK
         .with(|slot| slot.set(callback))
         .map_err(|_| "ビューは起動済みです".to_owned())?;
-    let proxy = app::run_web(canvas, io::SceneInput::from_text(name, source))?;
+    let proxy = app::run_web(
+        canvas,
+        io::SceneInput::from_text(name, source),
+        keyboard_shortcuts,
+    )?;
     VIEWPORT_PROXY
         .with(|slot| slot.set(proxy))
         .map_err(|_| "イベントループは起動済みです".to_owned())

@@ -3,7 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#15191f">
     <title>Trifolae</title>
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" type="image/svg+xml" href="./icon.svg">
+    <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="stylesheet" href="./style.css">
     <script type="module" src="./app.js"></script>
   </head>
@@ -19,8 +23,8 @@
       <button id="stl-export" type="button" disabled>STL を書き出す</button>
       <button id="fit" type="button" disabled>全体表示</button>
       <label class="resolution">描画解像度
-        <input id="resolution" type="range" min="20" max="100" step="5" value="50" disabled>
-        <output id="resolution-value" for="resolution">50%</output>
+        <input id="resolution" type="range" min="20" max="100" step="5" value="25" disabled>
+        <output id="resolution-value" for="resolution">25%</output>
       </label>
     </header>
     <main>

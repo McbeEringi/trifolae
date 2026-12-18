@@ -74,6 +74,10 @@ impl App {
         let Some(state) = &mut self.state else {
             return;
         };
+        #[cfg(target_arch = "wasm32")]
+        if !self.keyboard_shortcuts && matches!(&event, WindowEvent::KeyboardInput { .. }) {
+            return;
+        }
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
         let is_cursor_move = matches!(&event, WindowEvent::CursorMoved { .. });
         #[cfg(not(target_arch = "wasm32"))]

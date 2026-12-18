@@ -30,7 +30,7 @@ const server = new Miniflare({
   }],
 });
 
-console.log(new URL("/app/", await server.ready).href);
+console.log(new URL("/app/alpha/", await server.ready).href);
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => void server.dispose());

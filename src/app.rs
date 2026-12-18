@@ -223,6 +223,10 @@ impl State {
             .max(1);
         #[cfg(target_arch = "wasm32")]
         let initial_scene_view_height = size.height.max(1);
+        #[cfg(target_arch = "wasm32")]
+        let render_resolution_percent = 25;
+        #[cfg(not(target_arch = "wasm32"))]
+        let render_resolution_percent = 50;
         let initial_camera = camera_controls::scene_reset_camera(
             Camera::default(),
             scene.bounds(),
@@ -335,13 +339,18 @@ impl State {
         });
         let (present_bind_group_layout, present_pipeline) =
             wgpu_layer::create_present_pipeline(&device, render_format);
+        let (preview_width, preview_height) = viewport::preview_dimensions(
+            config.width,
+            initial_scene_view_height,
+            render_resolution_percent,
+        );
         let frame_targets = wgpu_layer::SceneFrameTargets::new(
             &device,
             &queue,
             config.width,
             initial_scene_view_height,
-            config.width,
-            initial_scene_view_height,
+            preview_width,
+            preview_height,
             render_format,
             &layout,
             &present_bind_group_layout,
@@ -457,7 +466,7 @@ impl State {
             next_fps_update_at: Instant::now() + Duration::from_millis(250),
             fps: 0.0,
             fps_limit: 60,
-            render_resolution_percent: 50,
+            render_resolution_percent,
             last_preview_at: None,
             full_resolution_valid: false,
             quality_fade_started: None,
@@ -552,6 +561,8 @@ struct App {
     #[cfg(target_arch = "wasm32")]
     canvas: Option<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
+    keyboard_shortcuts: bool,
+    #[cfg(target_arch = "wasm32")]
     pending_web_scene: Option<(io::SceneInput, bool)>,
     state: Option<State>,
     scene_input: Option<io::SceneInput>,
@@ -622,6 +633,7 @@ pub(crate) fn run(scene_arg: Option<PathBuf>) {
 pub(crate) fn run_web(
     canvas: web_sys::HtmlCanvasElement,
     scene_input: io::SceneInput,
+    keyboard_shortcuts: bool,
 ) -> Result<winit::event_loop::EventLoopProxy<UserEvent>, String> {
     use winit::platform::web::EventLoopExtWebSys;
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -630,6 +642,7 @@ pub(crate) fn run_web(
     let proxy = event_loop.create_proxy();
     event_loop.spawn_app(App {
         canvas: Some(canvas),
+        keyboard_shortcuts,
         pending_web_scene: None,
         state: None,
         scene_input: Some(scene_input),

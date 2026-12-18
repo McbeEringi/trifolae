@@ -1,6 +1,11 @@
 target/
 /trifolae
 *.png
+!/web/public/app/alpha/icon-192.png
+!/web/public/app/alpha/icon-512.png
+!/web/public/img/favicon.png
+!/web/public/img/favicon-192.png
+!/web/public/img/favicon-512.png
 !assets/
 *.obj
 *.stl
