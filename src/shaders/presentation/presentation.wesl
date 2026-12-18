@@ -20,7 +20,19 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let preview = textureSample(preview_image, source_sampler, input.uv);
-    let full_resolution = textureSample(full_resolution_image, source_sampler, input.uv);
-    return mix(preview, full_resolution, presentation.x);
+    let blend = presentation.x;
+    if blend >= 1.0 {
+        return textureSampleLevel(full_resolution_image, source_sampler, input.uv, 0.0);
+    }
+
+    let size = textureDimensions(preview_image);
+    let texel = vec2<i32>(floor(input.uv * vec2<f32>(size)));
+    let coord = clamp(texel, vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+    let preview = textureLoad(preview_image, coord, 0);
+    if blend <= 0.0 {
+        return preview;
+    }
+
+    let full_resolution = textureSampleLevel(full_resolution_image, source_sampler, input.uv, 0.0);
+    return mix(preview, full_resolution, blend);
 }
