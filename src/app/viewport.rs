@@ -6,8 +6,24 @@ use crate::{capture, io};
 use super::State;
 
 pub(super) const QUALITY_FADE_DURATION: Duration = Duration::from_millis(500);
+const FULL_RESOLUTION_IDLE_DELAY: Duration = Duration::from_millis(200);
 
 impl State {
+    pub(super) fn limited_frame_interval(&self) -> Option<Duration> {
+        (self.fps_limit > 0).then(|| Duration::from_secs_f64(1.0 / self.fps_limit as f64))
+    }
+
+    pub(super) fn full_resolution_deadline(&self, interaction_active: bool) -> Option<Instant> {
+        if interaction_active || self.full_resolution_valid {
+            return None;
+        }
+        self.last_preview_at.map(|preview_at| {
+            preview_at
+                + self.limited_frame_interval().unwrap_or_default()
+                + FULL_RESOLUTION_IDLE_DELAY
+        })
+    }
+
     pub(super) fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -41,7 +57,7 @@ impl State {
     }
 
     pub(super) fn update_camera(&mut self) {
-        self.preview_valid = false;
+        self.last_preview_at = None;
         self.full_resolution_valid = false;
         self.quality_fade_started = None;
         let (render_width, render_height) = self.render_dimensions(
@@ -83,7 +99,7 @@ impl State {
             &self.glyph_sampler,
         );
         self.full_resolution_valid = false;
-        self.preview_valid = false;
+        self.last_preview_at = None;
         self.quality_fade_started = None;
     }
 
@@ -179,9 +195,13 @@ impl State {
         #[cfg(not(target_arch = "wasm32"))]
         let callback_buffers = self.prepare_ui_buffers(&mut encoder, &ui_frame);
         let interaction_active = self.camera_interaction_active();
-        let scene_target = if !self.preview_valid {
+        let preview_valid = self.last_preview_at.is_some();
+        let scene_target = if !preview_valid {
             Some(wgpu_layer::SceneTarget::Preview)
-        } else if !interaction_active && !self.full_resolution_valid {
+        } else if self
+            .full_resolution_deadline(interaction_active)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             Some(wgpu_layer::SceneTarget::FullResolution)
         } else {
             None
@@ -243,7 +263,7 @@ impl State {
         let now = Instant::now();
         let full_resolution_blend =
             if matches!(scene_target, Some(wgpu_layer::SceneTarget::FullResolution)) {
-                if self.preview_valid { 0.0 } else { 1.0 }
+                if preview_valid { 0.0 } else { 1.0 }
             } else if self.full_resolution_valid {
                 self.quality_fade_started
                     .map(|started| {
@@ -299,11 +319,11 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         self.queue.submit([encoder.finish()]);
         match scene_target {
-            Some(wgpu_layer::SceneTarget::Preview) => self.preview_valid = true,
+            Some(wgpu_layer::SceneTarget::Preview) => self.last_preview_at = Some(Instant::now()),
             Some(wgpu_layer::SceneTarget::FullResolution) => {
                 self.full_resolution_valid = true;
                 self.quality_fade_started =
-                    (self.preview_valid && !interaction_active).then(Instant::now);
+                    (preview_valid && !interaction_active).then(Instant::now);
             }
             None => {}
         }

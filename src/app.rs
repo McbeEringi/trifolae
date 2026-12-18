@@ -150,7 +150,7 @@ pub(crate) struct State {
     fps: f32,
     fps_limit: u32,
     render_resolution_percent: u32,
-    preview_valid: bool,
+    last_preview_at: Option<Instant>,
     full_resolution_valid: bool,
     quality_fade_started: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -458,7 +458,7 @@ impl State {
             fps: 0.0,
             fps_limit: 60,
             render_resolution_percent: 50,
-            preview_valid: false,
+            last_preview_at: None,
             full_resolution_valid: false,
             quality_fade_started: None,
             #[cfg(not(target_arch = "wasm32"))]

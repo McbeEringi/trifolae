@@ -400,10 +400,9 @@ impl ApplicationHandler<UserEvent> for App {
         let fading_to_full_resolution = state
             .quality_fade_started
             .is_some_and(|started| started.elapsed() < QUALITY_FADE_DURATION);
-        let full_resolution_pending =
-            !interaction_active && state.preview_valid && !state.full_resolution_valid;
+        let full_resolution_deadline = state.full_resolution_deadline(interaction_active);
         let continuous = interaction_active || fading_to_full_resolution;
-        if full_resolution_pending {
+        if full_resolution_deadline.is_some_and(|deadline| now >= deadline) {
             state.redraw_requested = true;
             state.fps_refresh_only = false;
         }
@@ -412,8 +411,7 @@ impl ApplicationHandler<UserEvent> for App {
             state.fps_refresh_only = false;
         }
 
-        let frame_interval =
-            (state.fps_limit > 0).then(|| Duration::from_secs_f64(1.0 / state.fps_limit as f64));
+        let frame_interval = state.limited_frame_interval();
         if state.redraw_requested && (frame_interval.is_none() || now >= state.next_frame_at) {
             state.window.request_redraw();
             state.redraw_requested = false;
@@ -431,6 +429,9 @@ impl ApplicationHandler<UserEvent> for App {
         let poll_at = state
             .scene_input
             .next_poll_at()
+            .map_or(poll_at, |at| at.min(poll_at));
+        let poll_at = full_resolution_deadline
+            .filter(|at| *at > now)
             .map_or(poll_at, |at| at.min(poll_at));
         let deadline = if continuous {
             frame_interval
