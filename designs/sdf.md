@@ -141,12 +141,12 @@
 |---|---|---|
 | `.color(#{color?<Color\|HexColor>=DEFAULT_COLOR})` | `.color()` `.color(color)` | 色を設定 |
 | `.opacity(#{value?<Num>=DEFAULT_OPACITY})` | `.opacity()` `.opacity(value)` `.alpha()` `.alpha(value)` | 0〜1の不透明度を設定 |
-| `.reflact(#{value?<Num>=1})` | `.reflact()` `.reflact(value)` | 透過光の屈折率を設定 (0より大きい値) |
+| `.refract(#{value?<Num>=1})` | `.refract()` `.refract(value)` | 透過光の屈折率を設定 (0より大きい値) |
 
 
 アルファを含まない16進色と引数なしの`.color()`は既存の不透明度を保持する。RGBA配列とアルファを含む16進色は不透明度も設定する。
 
-`.reflact(1)`は光を直進させる。`.opacity(0.1)`などで透過する形状に屈折率を指定すると、プレビューで背後の形状が歪んで見える。
+`.refract(1)`は光を直進させる。`.opacity(0.1)`などで透過する形状に屈折率を指定すると、プレビューで背後の形状が歪んで見える。
 
 ## 寸法参照
 

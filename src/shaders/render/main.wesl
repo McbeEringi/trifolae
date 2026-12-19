@@ -1,6 +1,7 @@
-import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to, scene_ior_from, scene_ior_to};
+import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
 import package::render::grid::{GuideHit, z_axis_hit, grid_layer};
 import package::render::render_state::{viewport, camera_distance_fade};
+import package::sdf_ops::SceneMaterial;
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
 
 const HIT_EPSILON: f32 = 0.001;
@@ -14,18 +15,13 @@ fn scene_sdf(p: vec3<f32>) -> f32 {
     return mix(scene_sdf_from(p), scene_sdf_to(p), blend);
 }
 
-fn scene_material(p: vec3<f32>) -> vec4<f32> {
+fn scene_material(p: vec3<f32>) -> SceneMaterial {
     let blend = pow(viewport.camera.w, 0.3);
     if blend >= 1.0 { return scene_material_to(p); }
     if blend <= 0.0 { return scene_material_from(p); }
-    return mix(scene_material_from(p), scene_material_to(p), blend);
-}
-
-fn scene_ior(p: vec3<f32>) -> f32 {
-    let blend = pow(viewport.camera.w, 0.3);
-    if blend >= 1.0 { return scene_ior_to(p); }
-    if blend <= 0.0 { return scene_ior_from(p); }
-    return mix(scene_ior_from(p), scene_ior_to(p), blend);
+    let previous = scene_material_from(p);
+    let next = scene_material_to(p);
+    return SceneMaterial(mix(previous.rgba, next.rgba, blend), mix(previous.ior, next.ior, blend));
 }
 
 fn normal_at(p: vec3<f32>) -> vec3<f32> {
@@ -169,13 +165,13 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             let material = scene_material(p);
             let n = normal_at(p);
             let fade = camera_distance_fade(length(p - camera_position), t, ray_limit);
-            let surface_color = shade_surface(material.rgb, n, ray_dir);
-            let surface_alpha = material.a * fade;
+            let surface_color = shade_surface(material.rgba.rgb, n, ray_dir);
+            let surface_alpha = material.rgba.a * fade;
             color += transmittance * surface_alpha * surface_color;
             transmittance *= 1.0 - surface_alpha;
             if transmittance >= 0.01 {
                 let entering = dot(ray_dir, n) < 0.0;
-                let surface_ior = max(scene_ior(p), 1.0e-6);
+                let surface_ior = max(material.ior, 1.0e-6);
                 let incident_ior = select(medium_ior, surface_ior, !entering && first_hit_t == t);
                 let next_ior = select(1.0, surface_ior, entering);
                 if incident_ior != next_ior {
@@ -222,8 +218,8 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             let n = normal_at(nearest_p);
             let light = normalize(vec3<f32>(-0.5, 0.8, 1.0));
             let diffuse = max(dot(n, light), 0.0);
-            let surface_color = material.rgb * (0.18 + 0.82 * diffuse);
-            let near_alpha = coverage * material.a;
+            let surface_color = material.rgba.rgb * (0.18 + 0.82 * diffuse);
+            let near_alpha = coverage * material.rgba.a;
             color += transmittance * near_alpha * surface_color;
             transmittance *= 1.0 - near_alpha;
             first_hit_t = nearest_t;

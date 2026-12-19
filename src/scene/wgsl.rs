@@ -566,20 +566,15 @@ impl MaterialValue {
 pub(super) fn emit_scene(shape: &Shape) -> String {
     let mut block = Block::default();
     let sample = block.shape3(shape, Value::Inline("p".to_owned()));
+    let material = call!(
+        block,
+        "SceneMaterial",
+        sample.material.value(),
+        sample.ior.unwrap_or_else(|| 1.0.into())
+    );
     let mut wgsl = String::new();
     block.emit(&mut wgsl, "scene_sdf", "f32", sample.distance);
-    block.emit(
-        &mut wgsl,
-        "scene_ior",
-        "f32",
-        sample.ior.unwrap_or_else(|| 1.0.into()),
-    );
-    block.emit(
-        &mut wgsl,
-        "scene_material",
-        "vec4<f32>",
-        sample.material.value(),
-    );
+    block.emit(&mut wgsl, "scene_material", "SceneMaterial", material);
     wgsl
 }
 

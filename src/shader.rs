@@ -9,7 +9,7 @@ const SDF_OPS_IMPORT: &str = "import package::sdf_ops::{translate_point2, transl
     rotate_point2_inverse, scale_point2, scale_point3, matrix_point2, matrix_point3, revolve_point, \
     elongate_local2, elongate_local3, elongate_point2, elongate_point3, elongate_distance2, \
     elongate_distance3, scale_distance, offset_distance, shell_distance, subtract_distance, \
-    union_material_weight, intersection_material_weight, set_material_color, set_material_opacity};";
+    union_material_weight, intersection_material_weight, SceneMaterial, set_material_color, set_material_opacity};";
 
 fn add_sdf_modules(resolver: &mut VirtualResolver) {
     for (name, source) in [
@@ -29,8 +29,7 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
         format!(
             "{to}\n\
              public fn scene_sdf_from(p: vec3<f32>) -> f32 {{ return scene_sdf_to(p); }}\n\
-             public fn scene_ior_from(p: vec3<f32>) -> f32 {{ return scene_ior_to(p); }}\n\
-             public fn scene_material_from(p: vec3<f32>) -> vec4<f32> {{ return scene_material_to(p); }}"
+             public fn scene_material_from(p: vec3<f32>) -> SceneMaterial {{ return scene_material_to(p); }}"
         )
     } else {
         let from = rename_scene_functions(from, "from");
@@ -140,7 +139,6 @@ pub fn mesh_evaluator(scene_functions: &str) -> Result<String, String> {
 fn rename_scene_functions(functions: &str, suffix: &str) -> String {
     functions
         .replace("fn scene_sdf(", &format!("public fn scene_sdf_{suffix}("))
-        .replace("fn scene_ior(", &format!("public fn scene_ior_{suffix}("))
         .replace(
             "fn scene_material(",
             &format!("public fn scene_material_{suffix}("),

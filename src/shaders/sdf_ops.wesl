@@ -90,6 +90,11 @@ public fn intersection_material_weight(a: f32, b: f32, k: f32) -> f32 {
     return clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
 }
 
+public struct SceneMaterial {
+    rgba: vec4<f32>,
+    ior: f32,
+}
+
 public fn set_material_color(material: vec4<f32>, color: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(color, material.a);
 }

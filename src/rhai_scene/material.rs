@@ -42,14 +42,14 @@ macro_rules! register_material {
                 num_option(&args, "value", Material::default().opacity)?,
             )
         });
-        $engine.register_fn("reflact", |shape: $kind| shape.with_refraction(1.0));
+        $engine.register_fn("refract", |shape: $kind| shape.with_refraction(1.0));
         $engine.register_fn(
-            "reflact",
+            "refract",
             |shape: $kind, value: Dynamic| -> EvalResult<$kind> {
                 Ok(shape.with_refraction(positive(number(&value)?)?))
             },
         );
-        $engine.register_fn("reflact", |shape: $kind, args: Map| -> EvalResult<$kind> {
+        $engine.register_fn("refract", |shape: $kind, args: Map| -> EvalResult<$kind> {
             options(&args, &["value"])?;
             Ok(shape.with_refraction(positive(num_option(&args, "value", 1.0)?)?))
         });
