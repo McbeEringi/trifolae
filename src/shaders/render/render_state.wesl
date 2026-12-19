@@ -7,6 +7,7 @@ public struct Viewport {
     animation: vec4<f32>, // elapsed seconds for time-dependent scene functions
     reference: vec4<f32>, // native view width and height for screen-stable grid styling
     ortho_depth: vec4<f32>, // start relative to focus point, primary length, refracted segment length
+    grid_opacity: vec4<f32>, // XY, YZ, XZ
 };
 
 @group(0) @binding(0) public var<uniform> viewport: Viewport;

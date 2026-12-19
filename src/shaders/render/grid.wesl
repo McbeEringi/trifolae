@@ -1,5 +1,19 @@
 import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, fog_guide_color};
 
+public struct GridAxes {
+    right: vec3<f32>,
+    up: vec3<f32>,
+}
+
+public fn grid_axes(plane: u32, orbit_direction: vec3<f32>) -> GridAxes {
+    let x = vec3<f32>(1.0, 0.0, 0.0);
+    let y = vec3<f32>(0.0, 1.0, 0.0);
+    let z = vec3<f32>(0.0, 0.0, 1.0);
+    if plane == 1u { return GridAxes(select(-y, y, orbit_direction.x >= 0.0), z); }
+    if plane == 2u { return GridAxes(select(x, -x, orbit_direction.y >= 0.0), z); }
+    return GridAxes(x, select(-y, y, orbit_direction.z >= 0.0));
+}
+
 fn label_character(character: i32, value: i32, digit_count: i32, decimal_digits: i32, value_scale: i32) -> i32 {
     if value < 0 && character == 0 { return 10; }
     let index = character - i32(value < 0);
@@ -45,12 +59,12 @@ fn plane_number_ink(along: f32, across: f32, value: i32, glyph_height: f32, deci
     return textureSampleLevel(glyph_atlas, glyph_sampler, glyph_uv, 0.0).r;
 }
 
-fn label_at_spacing(ground: vec3<f32>, label_spacing: f32, glyph_height: f32) -> f32 {
+fn label_at_spacing(ground: vec2<f32>, label_spacing: f32, glyph_height: f32, coordinate_sign: vec2<f32>, has_z_labels: bool) -> f32 {
     let x_coordinate = round(ground.x / label_spacing) * label_spacing;
     let y_coordinate = round(ground.y / label_spacing) * label_spacing;
     let value_scale = select(1, 100, label_spacing < 1.0);
-    let x_value = i32(round(x_coordinate * f32(value_scale)));
-    let y_value = i32(round(y_coordinate * f32(value_scale)));
+    let x_value = i32(round(x_coordinate * coordinate_sign.x * f32(value_scale)));
+    let y_value = i32(round(y_coordinate * coordinate_sign.y * f32(value_scale)));
     var x_decimal_digits = 0;
     var y_decimal_digits = 0;
     if label_spacing < 1.0 {
@@ -64,19 +78,21 @@ fn label_at_spacing(ground: vec3<f32>, label_spacing: f32, glyph_height: f32) ->
         ink = max(ink, plane_number_ink(ground.y, -(ground.x - x_coordinate), x_value, glyph_height, x_decimal_digits, value_scale));
     }
     if abs(y_coordinate) >= label_spacing * 0.5 {
-        ink = max(ink, plane_number_ink(-ground.x, -(ground.y - y_coordinate), y_value, glyph_height, y_decimal_digits, value_scale));
+        let along = select(-ground.x, ground.x, has_z_labels);
+        let across = ground.y - y_coordinate;
+        ink = max(ink, plane_number_ink(along, select(-across, across, has_z_labels), y_value, glyph_height, y_decimal_digits, value_scale));
     }
     return ink;
 }
 
-fn coordinate_labels(ground: vec3<f32>, label_spacing: f32, next_spacing: f32, blend: f32, glyph_height: f32) -> f32 {
-    let current = label_at_spacing(ground, label_spacing, glyph_height);
-    let next = label_at_spacing(ground, next_spacing, glyph_height);
+fn coordinate_labels(ground: vec2<f32>, label_spacing: f32, next_spacing: f32, blend: f32, glyph_height: f32, coordinate_sign: vec2<f32>, has_z_labels: bool) -> f32 {
+    let current = label_at_spacing(ground, label_spacing, glyph_height, coordinate_sign, has_z_labels);
+    let next = label_at_spacing(ground, next_spacing, glyph_height, coordinate_sign, has_z_labels);
     return mix(current, next, blend);
 }
 
-fn grid_mask(ground: vec3<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
-    let grid_position = ground.xy / spacing;
+fn grid_mask(ground: vec2<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
+    let grid_position = ground / spacing;
     let cell = abs(fract(grid_position - vec2<f32>(0.5)) - vec2<f32>(0.5));
     let grid_derivative = footprint / spacing;
     let width = grid_derivative * 1.25;
@@ -87,12 +103,17 @@ fn grid_mask(ground: vec3<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
     return max(grid_lines.x, grid_lines.y) * smoothstep(0.8, 2.0, pixels_per_cell);
 }
 
-public fn grid_layer(ground: vec3<f32>, footprint: vec2<f32>, distance: f32, orthographic: bool, half_height: f32) -> vec4<f32> {
+public fn grid_coordinates(position: vec3<f32>, axes: GridAxes) -> vec2<f32> {
+    return vec2<f32>(dot(position, axes.right), dot(position, axes.up));
+}
+
+public fn grid_layer(axes: GridAxes, position: vec3<f32>, ground: vec2<f32>, footprint: vec2<f32>, distance: f32, orthographic: bool, half_height: f32) -> vec4<f32> {
     let spacing = viewport.visual.x;
     let grid = mix(grid_mask(ground, footprint, spacing), grid_mask(ground, footprint, viewport.scale.y), viewport.visual.w);
     let world_per_pixel = 2.0 * half_height / viewport.reference.y;
     let glyph_height = world_per_pixel * 14.0;
-    let labels = coordinate_labels(ground, viewport.visual.z, viewport.scale.z, viewport.scale.x, glyph_height);
+    let coordinate_sign = grid_coordinates(vec3<f32>(1.0), axes);
+    let labels = coordinate_labels(ground, viewport.visual.z, viewport.scale.z, viewport.scale.x, glyph_height, coordinate_sign, axes.up.z != 0.0);
 
     let coarse_grid = smoothstep(1.0, 100.0, spacing);
     let grid_alpha = mix(0.15, 0.27, coarse_grid) * grid;
@@ -101,5 +122,5 @@ public fn grid_layer(ground: vec3<f32>, footprint: vec2<f32>, distance: f32, ort
         + vec3<f32>(0.24, 0.27, 0.31) * grid_alpha * (1.0 - label_alpha);
     let alpha = label_alpha + grid_alpha * (1.0 - label_alpha);
     let line_color = premultiplied / max(alpha, 1.0e-5);
-    return fog_guide_color(line_color, alpha, ground, distance, orthographic);
+    return fog_guide_color(line_color, alpha, position, distance, orthographic);
 }

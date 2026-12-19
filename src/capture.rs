@@ -132,6 +132,7 @@ pub(crate) async fn capture_scene(
             height,
             camera,
             scene.bounds(),
+            [1.0, 0.0, 0.0],
             true,
             0.0,
             CAPTURE_BACKGROUND_COLOR,

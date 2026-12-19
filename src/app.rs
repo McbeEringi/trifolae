@@ -2,6 +2,7 @@ mod camera_controls;
 mod event_loop;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+mod grid_transition;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_ui;
 mod scene_files;
@@ -24,6 +25,7 @@ pub(crate) enum WelcomeAction {
 }
 
 use crate::time::{Duration, Instant};
+use grid_transition::GridTransition;
 use touch::TouchGesture;
 
 use std::{
@@ -122,6 +124,7 @@ pub(crate) struct State {
     morph_started: Instant,
     morph_duration: Duration,
     camera: Camera,
+    grid_transition: GridTransition,
     show_guides: bool,
     dragging: bool,
     panning: bool,
@@ -235,6 +238,7 @@ impl State {
             size.width,
             initial_scene_view_height,
         );
+        let grid_transition = GridTransition::new(initial_camera);
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window.clone())
@@ -287,6 +291,7 @@ impl State {
                 initial_scene_view_height,
                 initial_camera,
                 render_bounds,
+                grid_transition.opacity(Instant::now()),
                 true,
                 0.0,
                 initial_background(),
@@ -442,6 +447,7 @@ impl State {
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),
             camera: initial_camera,
+            grid_transition,
             show_guides: true,
             dragging: false,
             panning: false,

@@ -1,6 +1,6 @@
 import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
 import package::render::axis::axis_hit;
-import package::render::grid::grid_layer;
+import package::render::grid::{GridAxes, grid_axes, grid_coordinates, grid_layer};
 import package::render::render_state::{viewport, GuideHit, camera_distance_fade};
 import package::sdf_ops::SceneMaterial;
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
@@ -42,13 +42,13 @@ fn shade_surface(color: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> v
 }
 
 struct Guides {
-    hits: array<GuideHit, 4>, // XY grid, X, Y, Z
+    hits: array<GuideHit, 6>, // XY, YZ, XZ grids, then X, Y, Z axes
     drawn: u32,
 }
 
 fn take_guides(guides: ptr<function, Guides>, depth: f32, include_grid: bool) -> vec4<f32> {
     var pending = 0u;
-    for (var i = select(1u, 0u, include_grid); i < 4u; i += 1u) {
+    for (var i = select(3u, 0u, include_grid); i < 6u; i += 1u) {
         let hit = (*guides).hits[i];
         let bit = 1u << i;
         if ((*guides).drawn & bit) == 0u && hit.color.a > 0.0 && hit.t <= depth {
@@ -76,18 +76,39 @@ fn take_guides(guides: ptr<function, Guides>, depth: f32, include_grid: bool) ->
 
 fn update_axis_hits(guides: ptr<function, Guides>, origin: vec3<f32>, direction: vec3<f32>, start_t: f32, camera_position: vec3<f32>, half_height: f32, orthographic: bool, ray_limit: f32) {
     for (var axis = 0u; axis < 3u; axis += 1u) {
-        let guide = axis + 1u;
+        let guide = axis + 3u;
         if ((*guides).drawn & (1u << guide)) == 0u {
             (*guides).hits[guide] = axis_hit(axis, origin, direction, start_t, camera_position, half_height, orthographic, ray_limit);
         }
     }
 }
 
-fn secondary_grid(origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
-    if viewport.scale.w <= 0.5 || abs(direction.z) <= 0.0001 {
+fn primary_grid(axes: GridAxes, opacity: f32, origin: vec3<f32>, direction: vec3<f32>, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
+    let normal = cross(axes.right, axes.up);
+    let direction_normal = dot(direction, normal);
+    let abs_grid_direction = max(abs(direction_normal), 0.0001);
+    let grid_direction = select(-abs_grid_direction, abs_grid_direction, direction_normal >= 0.0);
+    let t = -dot(origin, normal) / grid_direction;
+    let hits_grid = abs(direction_normal) > 0.0001 && (orthographic || (t > 0.0 && t < ray_limit));
+    // Neighboring fragments must also supply derivatives when their rays miss the grid.
+    // In orthographic mode the guides can lie on either side of the model's depth interval.
+    let grid_t = select(clamp(t, 0.0, ray_limit), t, orthographic);
+    let position = origin + direction * grid_t;
+    let grid_xy = grid_coordinates(position, axes);
+    let footprint = fwidth(grid_xy) * (viewport.view.y / viewport.reference.y);
+    if !hits_grid { return GuideHit(ray_limit, vec4<f32>(0.0)); }
+    var grid = grid_layer(axes, position, grid_xy, footprint, t, orthographic, half_height);
+    grid.a *= camera_distance_fade(position, camera_position, t, ray_limit) * opacity;
+    return GuideHit(t, grid);
+}
+
+fn secondary_grid(axes: GridAxes, opacity: f32, origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
+    let normal = cross(axes.right, axes.up);
+    let direction_normal = dot(direction, normal);
+    if abs(direction_normal) <= 0.0001 {
         return GuideHit(ray_limit, vec4<f32>(0.0));
     }
-    let distance = -origin.z / direction.z;
+    let distance = -dot(origin, normal) / direction_normal;
     let t = start_t + distance;
     if distance <= 0.0 || (!orthographic && t >= ray_limit) {
         return GuideHit(ray_limit, vec4<f32>(0.0));
@@ -96,9 +117,9 @@ fn secondary_grid(origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_lim
     // Estimate footprint without derivatives inside a ray-dependent branch.
     let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
     let pixel_world = select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic);
-    let footprint = pixel_world * (vec2<f32>(1.0) + abs(direction.xy / direction.z));
-    var grid = grid_layer(position, footprint, t, orthographic, half_height);
-    grid.a *= camera_distance_fade(position, camera_position, t, ray_limit);
+    let footprint = pixel_world * (vec2<f32>(1.0) + abs(grid_coordinates(direction, axes) / direction_normal));
+    var grid = grid_layer(axes, position, grid_coordinates(position, axes), footprint, t, orthographic, half_height);
+    grid.a *= camera_distance_fade(position, camera_position, t, ray_limit) * opacity;
     return GuideHit(t, grid);
 }
 
@@ -146,23 +167,17 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     var nearest_t = 0.0;
     var nearest_p = ray_origin;
     var armed_for_surface = true;
-    let abs_grid_direction = max(abs(ray_dir.z), 0.0001);
-    let grid_direction = select(-abs_grid_direction, abs_grid_direction, ray_dir.z >= 0.0);
-    let t_to_grid = -ray_origin.z / grid_direction;
-    let hits_grid = abs(ray_dir.z) > 0.0001 && (orthographic || (t_to_grid > 0.0 && t_to_grid < ray_limit));
+    let grid_orientation = select(vec3<f32>(0.0, 0.0, 1.0), orbit_direction, orthographic);
     let missed_guide = GuideHit(ray_limit, vec4<f32>(0.0));
-    var guides = Guides(array(missed_guide, missed_guide, missed_guide, missed_guide), 0u);
+    var guides = Guides(array(missed_guide, missed_guide, missed_guide, missed_guide, missed_guide, missed_guide), 0u);
     if viewport.scale.w > 0.5 {
         update_axis_hits(&guides, ray_origin, ray_dir, 0.0, camera_position, half_height, orthographic, ray_limit);
-        // Neighboring fragments must also supply derivatives when their rays miss the grid.
-        // In orthographic mode the guides can lie on either side of the model's depth interval.
-        let grid_t = select(clamp(t_to_grid, 0.0, ray_limit), t_to_grid, orthographic);
-        let grid_position = ray_origin + ray_dir * grid_t;
-        let grid_footprint = fwidth(grid_position.xy) * (viewport.view.y / viewport.reference.y);
-        if hits_grid {
-            var grid = grid_layer(grid_position, grid_footprint, t_to_grid, orthographic, half_height);
-            grid.a *= camera_distance_fade(grid_position, camera_position, t_to_grid, ray_limit);
-            guides.hits[0] = GuideHit(t_to_grid, grid);
+        for (var plane = 0u; plane < 3u; plane += 1u) {
+            let opacity = viewport.grid_opacity[plane];
+            if opacity > 0.0 {
+                let axes = grid_axes(plane, grid_orientation);
+                guides.hits[plane] = primary_grid(axes, opacity, ray_origin, ray_dir, ray_limit, camera_position, orthographic, half_height);
+            }
         }
     }
     // Front-to-back alpha compositing. Transparent surfaces do not terminate the ray.
@@ -180,7 +195,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             armed_for_surface = true;
         }
         if armed_for_surface && abs(d) < HIT_EPSILON {
-            let foreground = take_guides(&guides, t, first_hit_t == 1.0e20 || segment_start_t > 0.0);
+            let foreground = take_guides(&guides, t, orthographic || first_hit_t == 1.0e20 || segment_start_t > 0.0);
             color += transmittance * foreground.rgb;
             transmittance *= 1.0 - foreground.a;
             if first_hit_t == 1.0e20 { first_hit_t = t; }
@@ -213,8 +228,12 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
                         ray_limit = t + viewport.ortho_depth.z;
                     }
                     if viewport.scale.w > 0.5 {
-                        if (guides.drawn & 1u) == 0u {
-                            guides.hits[0] = secondary_grid(p, ray_dir, t, ray_limit, camera_position, orthographic, half_height);
+                        for (var plane = 0u; plane < 3u; plane += 1u) {
+                            let opacity = viewport.grid_opacity[plane];
+                            if opacity > 0.0 && (guides.drawn & (1u << plane)) == 0u {
+                                let axes = grid_axes(plane, grid_orientation);
+                                guides.hits[plane] = secondary_grid(axes, opacity, p, ray_dir, t, ray_limit, camera_position, orthographic, half_height);
+                            }
                         }
                         update_axis_hits(&guides, p, ray_dir, t, camera_position, half_height, orthographic, ray_limit);
                     }
@@ -249,7 +268,12 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    let guide_limit = select(ray_limit, max(max(guides.hits[0].t, guides.hits[1].t), max(guides.hits[2].t, guides.hits[3].t)), orthographic);
+    var guide_limit = ray_limit;
+    if orthographic {
+        for (var guide = 0u; guide < 6u; guide += 1u) {
+            guide_limit = max(guide_limit, guides.hits[guide].t);
+        }
+    }
     let remaining_guides = take_guides(&guides, guide_limit, true);
     color += transmittance * (remaining_guides.rgb + (1.0 - remaining_guides.a) * background);
 

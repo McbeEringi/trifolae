@@ -1,6 +1,6 @@
 use crate::time::{Duration, Instant};
 
-use super::{Camera, CameraKey, CameraView, State};
+use super::{Camera, CameraKey, CameraView, GridTransition, State};
 
 const MIN_CAMERA_DISTANCE: f32 = 0.5;
 const MAX_CAMERA_DISTANCE: f32 = 5000.0;
@@ -89,6 +89,8 @@ impl State {
             self.config.width,
             self.scene_view_height.min(self.config.height),
         );
+        self.grid_transition
+            .set_camera_reset_pending(self.camera.orthographic);
         self.update_camera();
     }
 
@@ -104,6 +106,7 @@ impl State {
 
     pub(super) fn sync_camera_target_to_actual(&mut self) {
         self.camera_target = self.camera;
+        self.grid_transition.set_camera_reset_pending(false);
     }
 
     pub(super) fn interrupt_keyboard_camera_motion(&mut self) {
@@ -149,6 +152,7 @@ impl State {
     pub(super) fn camera_interaction_active(&self) -> bool {
         self.animation_active
             || self.camera.morph < 1.0
+            || self.grid_transition.is_active()
             || self.camera_following()
             || (!self.keyboard_camera_suppressed && !self.held_camera_keys.is_empty())
             || self.orbit_velocity[0].abs() >= ORBIT_INERTIA_STOP_SPEED
@@ -322,6 +326,7 @@ impl State {
 
     pub(super) fn toggle_projection(&mut self) {
         self.camera.toggle_projection();
+        self.grid_transition = GridTransition::new(self.camera);
         self.sync_camera_target_to_actual();
         self.update_camera();
     }

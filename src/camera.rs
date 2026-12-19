@@ -56,9 +56,7 @@ impl Camera {
             return [0.0; 3];
         }
 
-        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        let forward = [-cos_yaw * cos_pitch, -sin_yaw * cos_pitch, -sin_pitch];
+        let forward = self.orbit_direction().map(|component| -component);
         let mut near = 0.0;
         let mut far = 0.0;
         let mut diagonal = 0.0_f32;
@@ -99,6 +97,12 @@ impl Camera {
         let right = [-sin_yaw, cos_yaw, 0.0];
         let up = [-cos_yaw * sin_pitch, -sin_yaw * sin_pitch, cos_pitch];
         (right, up)
+    }
+
+    pub(crate) fn orbit_direction(self) -> [f32; 3] {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        [cos_yaw * cos_pitch, sin_yaw * cos_pitch, sin_pitch]
     }
 }
 

@@ -294,8 +294,8 @@ pub(crate) fn create_pipeline(
     })
 }
 
-// Eight vec4<f32> values, serialized in the same order as the WGSL uniform.
-pub(crate) const CAMERA_UNIFORM_SIZE: usize = 128;
+// Nine vec4<f32> values, serialized in the same order as the WGSL uniform.
+pub(crate) const CAMERA_UNIFORM_SIZE: usize = 144;
 
 pub(crate) fn camera_bytes(
     width: u32,
@@ -304,6 +304,7 @@ pub(crate) fn camera_bytes(
     reference_height: u32,
     camera: Camera,
     scene_bounds: ([f32; 3], [f32; 3]),
+    grid_opacity: [f32; 3],
     show_guides: bool,
     animation_time: f32,
     background_color: [u8; 3],
@@ -361,6 +362,10 @@ pub(crate) fn camera_bytes(
         start_depth,
         primary_limit,
         secondary_limit,
+        0.0,
+        grid_opacity[0],
+        grid_opacity[1],
+        grid_opacity[2],
         0.0,
     ];
     let mut bytes = [0; CAMERA_UNIFORM_SIZE];

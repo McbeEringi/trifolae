@@ -56,6 +56,7 @@ impl State {
                 scene_height,
                 self.camera,
                 self.render_bounds,
+                self.grid_transition.opacity(Instant::now()),
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
                 self.viewport_background(),
@@ -83,6 +84,7 @@ impl State {
                 self.scene_view_height.min(self.config.height).max(1),
                 self.camera,
                 self.render_bounds,
+                self.grid_transition.opacity(Instant::now()),
                 self.show_guides,
                 self.animation_started.elapsed().as_secs_f32(),
                 self.viewport_background(),
@@ -172,7 +174,13 @@ impl State {
     pub(super) fn render(&mut self) -> bool {
         self.redraw_requested = false;
         self.advance_camera();
-        if self.animation_active {
+        let grid_time = Instant::now();
+        let camera_following = self.camera_following();
+        if self
+            .grid_transition
+            .advance(self.camera, camera_following, grid_time)
+            || self.animation_active
+        {
             self.update_camera();
         }
         let frame = match self.surface.get_current_texture() {
@@ -239,6 +247,7 @@ impl State {
                     scene_output_height,
                     self.camera,
                     self.render_bounds,
+                    self.grid_transition.opacity(grid_time),
                     self.show_guides,
                     self.animation_started.elapsed().as_secs_f32(),
                     self.viewport_background(),
