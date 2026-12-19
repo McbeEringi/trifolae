@@ -1,6 +1,7 @@
 import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
-import package::render::grid::{GuideHit, z_axis_hit, grid_layer};
-import package::render::render_state::{viewport, camera_distance_fade};
+import package::render::axis::axis_hit;
+import package::render::grid::grid_layer;
+import package::render::render_state::{viewport, GuideHit, camera_distance_fade};
 import package::sdf_ops::SceneMaterial;
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
 
@@ -41,26 +42,45 @@ fn shade_surface(color: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> v
 }
 
 struct Guides {
-    grid: GuideHit,
-    axis: GuideHit,
-    grid_drawn: bool,
-    axis_drawn: bool,
+    hits: array<GuideHit, 4>, // XY grid, X, Y, Z
+    drawn: u32,
 }
 
 fn take_guides(guides: ptr<function, Guides>, depth: f32, include_grid: bool) -> vec4<f32> {
-    let grid = (*guides).grid;
-    let axis = (*guides).axis;
-    let draw_grid = include_grid && !(*guides).grid_drawn && grid.color.a > 0.0 && grid.t <= depth;
-    let draw_axis = !(*guides).axis_drawn && axis.color.a > 0.0 && axis.t <= depth;
-    (*guides).grid_drawn = (*guides).grid_drawn || draw_grid;
-    (*guides).axis_drawn = (*guides).axis_drawn || draw_axis;
-    let grid_color = select(vec4<f32>(0.0), grid.color, draw_grid);
-    let axis_color = select(vec4<f32>(0.0), axis.color, draw_axis);
-    let axis_first = axis.t < grid.t;
-    let near = select(grid_color, axis_color, axis_first);
-    let far = select(axis_color, grid_color, axis_first);
-    let far_alpha = far.a * (1.0 - near.a);
-    return vec4<f32>(near.rgb * near.a + far.rgb * far_alpha, near.a + far_alpha);
+    var pending = 0u;
+    for (var i = select(1u, 0u, include_grid); i < 4u; i += 1u) {
+        let hit = (*guides).hits[i];
+        let bit = 1u << i;
+        if ((*guides).drawn & bit) == 0u && hit.color.a > 0.0 && hit.t <= depth {
+            pending |= bit;
+        }
+    }
+    (*guides).drawn |= pending;
+
+    // Composite only the guides that intersect this pixel before the next surface.
+    var color = vec4<f32>(0.0);
+    while pending != 0u {
+        var nearest = firstTrailingBit(pending);
+        var remaining = pending & (pending - 1u);
+        while remaining != 0u {
+            let i = firstTrailingBit(remaining);
+            if (*guides).hits[i].t < (*guides).hits[nearest].t { nearest = i; }
+            remaining &= remaining - 1u;
+        }
+        let layer = (*guides).hits[nearest].color;
+        color += vec4<f32>(layer.rgb * layer.a, layer.a) * (1.0 - color.a);
+        pending &= ~(1u << nearest);
+    }
+    return color;
+}
+
+fn update_axis_hits(guides: ptr<function, Guides>, origin: vec3<f32>, direction: vec3<f32>, start_t: f32, camera_position: vec3<f32>, half_height: f32, orthographic: bool, ray_limit: f32) {
+    for (var axis = 0u; axis < 3u; axis += 1u) {
+        let guide = axis + 1u;
+        if ((*guides).drawn & (1u << guide)) == 0u {
+            (*guides).hits[guide] = axis_hit(axis, origin, direction, start_t, camera_position, half_height, orthographic, ray_limit);
+        }
+    }
 }
 
 fn secondary_grid(origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
@@ -105,7 +125,6 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let right = vec3<f32>(-sin(yaw), cos(yaw), 0.0);
     let up = normalize(cross(right, forward));
     let half_height = select(viewport.camera.x / viewport.camera.y, viewport.focus_point.w, orthographic);
-    let fog_origin = select(camera_position, focus_point, orthographic);
     let perspective_ray_limit = viewport.camera.x * 3.0 + length(focus_point);
     var ray_limit = select(perspective_ray_limit, viewport.ortho_depth.y, orthographic);
     var ray_origin = camera_position;
@@ -132,9 +151,9 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let t_to_grid = -ray_origin.z / grid_direction;
     let hits_grid = abs(ray_dir.z) > 0.0001 && (orthographic || (t_to_grid > 0.0 && t_to_grid < ray_limit));
     let missed_guide = GuideHit(ray_limit, vec4<f32>(0.0));
-    var guides = Guides(missed_guide, missed_guide, false, false);
+    var guides = Guides(array(missed_guide, missed_guide, missed_guide, missed_guide), 0u);
     if viewport.scale.w > 0.5 {
-        guides.axis = z_axis_hit(ray_origin, ray_dir, 0.0, camera_position, fog_origin, half_height, orthographic, ray_limit);
+        update_axis_hits(&guides, ray_origin, ray_dir, 0.0, camera_position, half_height, orthographic, ray_limit);
         // Neighboring fragments must also supply derivatives when their rays miss the grid.
         // In orthographic mode the guides can lie on either side of the model's depth interval.
         let grid_t = select(clamp(t_to_grid, 0.0, ray_limit), t_to_grid, orthographic);
@@ -143,7 +162,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         if hits_grid {
             var grid = grid_layer(grid_position, grid_footprint, t_to_grid, orthographic, half_height);
             grid.a *= camera_distance_fade(grid_position, camera_position, t_to_grid, ray_limit);
-            guides.grid = GuideHit(t_to_grid, grid);
+            guides.hits[0] = GuideHit(t_to_grid, grid);
         }
     }
     // Front-to-back alpha compositing. Transparent surfaces do not terminate the ray.
@@ -194,12 +213,10 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
                         ray_limit = t + viewport.ortho_depth.z;
                     }
                     if viewport.scale.w > 0.5 {
-                        if !guides.grid_drawn {
-                            guides.grid = secondary_grid(p, ray_dir, t, ray_limit, camera_position, orthographic, half_height);
+                        if (guides.drawn & 1u) == 0u {
+                            guides.hits[0] = secondary_grid(p, ray_dir, t, ray_limit, camera_position, orthographic, half_height);
                         }
-                        if !guides.axis_drawn {
-                            guides.axis = z_axis_hit(p, ray_dir, t, camera_position, fog_origin, half_height, orthographic, ray_limit);
-                        }
+                        update_axis_hits(&guides, p, ray_dir, t, camera_position, half_height, orthographic, ray_limit);
                     }
                 }
             }
@@ -232,7 +249,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    let guide_limit = select(ray_limit, max(guides.grid.t, guides.axis.t), orthographic);
+    let guide_limit = select(ray_limit, max(max(guides.hits[0].t, guides.hits[1].t), max(guides.hits[2].t, guides.hits[3].t)), orthographic);
     let remaining_guides = take_guides(&guides, guide_limit, true);
     color += transmittance * (remaining_guides.rgb + (1.0 - remaining_guides.a) * background);
 

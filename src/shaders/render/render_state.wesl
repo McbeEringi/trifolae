@@ -29,3 +29,14 @@ public fn camera_distance_fade(position: vec3<f32>, camera_position: vec3<f32>, 
     return near_fade * far_fade;
 }
 
+public struct GuideHit {
+    t: f32,
+    color: vec4<f32>,
+}
+
+public fn fog_guide_color(color: vec3<f32>, alpha: f32, position: vec3<f32>, distance: f32, orthographic: bool) -> vec4<f32> {
+    let fog_distance = select(distance, length(position - viewport.focus_point.xyz), orthographic);
+    let fade = exp(-fog_distance / viewport.visual.y);
+    let fog_color = vec3<f32>(0.035, 0.045, 0.065);
+    return vec4<f32>(mix(color, fog_color, 1.0 - fade), alpha * fade);
+}

@@ -52,6 +52,12 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
     );
     add_sdf_modules(&mut resolver);
     resolver.add_module(
+        "package::render::axis"
+            .parse()
+            .expect("valid WESL module path"),
+        include_str!("shaders/render/axis.wesl").into(),
+    );
+    resolver.add_module(
         "package::render::grid"
             .parse()
             .expect("valid WESL module path"),

@@ -1,29 +1,4 @@
-import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, camera_distance_fade};
-
-public struct GuideHit {
-    t: f32,
-    color: vec4<f32>,
-}
-
-public fn z_axis_hit(ray_origin: vec3<f32>, ray_dir: vec3<f32>, start_t: f32, camera_position: vec3<f32>, fog_origin: vec3<f32>, half_height: f32, orthographic: bool, ray_limit: f32) -> GuideHit {
-    let axis_denominator = dot(ray_dir.xy, ray_dir.xy);
-    if axis_denominator < 1.0e-6 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
-    let axis_t = -dot(ray_origin.xy, ray_dir.xy) / axis_denominator;
-    let t = start_t + axis_t;
-    if ((!orthographic || start_t > 0.0) && axis_t <= 0.0) || (!orthographic && t >= ray_limit) {
-        return GuideHit(ray_limit, vec4<f32>(0.0));
-    }
-    let axis_point = ray_origin + ray_dir * axis_t;
-    let radial_distance = length(axis_point.xy);
-    let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
-    let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic), 0.0005);
-    let coverage = 1.0 - smoothstep(pixel_world * 0.6, pixel_world * 1.4, radial_distance);
-    if coverage <= 0.0 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
-    let distance = length(axis_point - fog_origin);
-    let fog = exp(-distance / viewport.visual.y);
-    let distance_fade = camera_distance_fade(axis_point, camera_position, t, ray_limit);
-    return GuideHit(t, vec4<f32>(0.18, 0.4, 0.95, coverage * fog * distance_fade));
-}
+import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, fog_guide_color};
 
 fn label_character(character: i32, value: i32, digit_count: i32, decimal_digits: i32, value_scale: i32) -> i32 {
     if value < 0 && character == 0 { return 10; }
@@ -105,41 +80,26 @@ fn grid_mask(ground: vec3<f32>, footprint: vec2<f32>, spacing: f32) -> f32 {
     let cell = abs(fract(grid_position - vec2<f32>(0.5)) - vec2<f32>(0.5));
     let grid_derivative = footprint / spacing;
     let width = grid_derivative * 1.25;
-    let line = 1.0 - min(min(smoothstep(0.0, width.x, cell.x), smoothstep(0.0, width.y, cell.y)), 1.0);
+    let lines = 1.0 - smoothstep(vec2<f32>(0.0), width, cell);
+    // The lines through the origin are drawn by the separate world axes.
+    let grid_lines = select(vec2<f32>(0.0), lines, abs(grid_position) >= vec2<f32>(0.5));
     let pixels_per_cell = 1.0 / max(max(grid_derivative.x, grid_derivative.y), 1.0e-5);
-    return line * smoothstep(0.8, 2.0, pixels_per_cell);
+    return max(grid_lines.x, grid_lines.y) * smoothstep(0.8, 2.0, pixels_per_cell);
 }
 
 public fn grid_layer(ground: vec3<f32>, footprint: vec2<f32>, distance: f32, orthographic: bool, half_height: f32) -> vec4<f32> {
     let spacing = viewport.visual.x;
     let grid = mix(grid_mask(ground, footprint, spacing), grid_mask(ground, footprint, viewport.scale.y), viewport.visual.w);
-    let x_axis_px = abs(ground.y) / max(footprint.y, 1.0e-5);
-    let y_axis_px = abs(ground.x) / max(footprint.x, 1.0e-5);
-    let x_axis = 1.0 - smoothstep(0.8, 1.8, x_axis_px);
-    let y_axis = 1.0 - smoothstep(0.8, 1.8, y_axis_px);
     let world_per_pixel = 2.0 * half_height / viewport.reference.y;
     let glyph_height = world_per_pixel * 14.0;
     let labels = coordinate_labels(ground, viewport.visual.z, viewport.scale.z, viewport.scale.x, glyph_height);
 
     let coarse_grid = smoothstep(1.0, 100.0, spacing);
     let grid_alpha = mix(0.15, 0.27, coarse_grid) * grid;
-    let x_alpha = mix(0.48, 0.62, coarse_grid) * x_axis;
-    let y_alpha = mix(0.48, 0.62, coarse_grid) * y_axis;
-    var alpha = grid_alpha;
-    var premultiplied = vec3<f32>(0.24, 0.27, 0.31) * grid_alpha;
-    premultiplied = vec3<f32>(0.85, 0.2, 0.16) * x_alpha + premultiplied * (1.0 - x_alpha);
-    alpha = x_alpha + alpha * (1.0 - x_alpha);
-    premultiplied = vec3<f32>(0.18, 0.72, 0.3) * y_alpha + premultiplied * (1.0 - y_alpha);
-    alpha = y_alpha + alpha * (1.0 - y_alpha);
     let label_alpha = labels * 0.92;
-    premultiplied = vec3<f32>(0.76, 0.78, 0.82) * label_alpha + premultiplied * (1.0 - label_alpha);
-    alpha = label_alpha + alpha * (1.0 - label_alpha);
-    let fog_distance = select(distance, length(ground - viewport.focus_point.xyz), orthographic);
-    let fade = exp(-fog_distance / viewport.visual.y);
-    let fog_color = vec3<f32>(0.035, 0.045, 0.065);
+    let premultiplied = vec3<f32>(0.76, 0.78, 0.82) * label_alpha
+        + vec3<f32>(0.24, 0.27, 0.31) * grid_alpha * (1.0 - label_alpha);
+    let alpha = label_alpha + grid_alpha * (1.0 - label_alpha);
     let line_color = premultiplied / max(alpha, 1.0e-5);
-    let fogged_color = mix(line_color, fog_color, 1.0 - fade);
-    return vec4<f32>(fogged_color, alpha * fade);
+    return fog_guide_color(line_color, alpha, ground, distance, orthographic);
 }
-
-
