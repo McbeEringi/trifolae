@@ -16,12 +16,9 @@
       <h1>Trifolae</h1>
       <select id="scenes" aria-label="保存したシーン" disabled></select>
       <button id="new" type="button" disabled>新規</button>
-      <button id="open" type="button" disabled>Rhai を開く</button>
-      <input id="file" type="file" accept=".rhai" hidden>
-      <button id="save" type="button" disabled>Rhai をダウンロード</button>
-      <button id="shader" type="button" disabled>WGSL をダウンロード</button>
       <button id="stl-export" type="button" disabled>STL を書き出す</button>
       <button id="fit" type="button" disabled>全体表示</button>
+      <button id="projection" type="button" aria-pressed="false" disabled>平行投影</button>
       <label class="resolution">描画解像度
         <input id="resolution" type="range" min="20" max="100" step="5" value="25" disabled>
         <output id="resolution-value" for="resolution">25%</output>

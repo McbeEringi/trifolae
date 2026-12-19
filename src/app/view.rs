@@ -59,6 +59,8 @@ impl State {
             ViewCommand::ToggleProjection => {
                 self.interrupt_keyboard_camera_motion();
                 self.toggle_projection();
+                #[cfg(target_arch = "wasm32")]
+                crate::notify_web_projection(self.camera.orthographic);
             }
             #[cfg(not(target_arch = "wasm32"))]
             ViewCommand::SetProjection(orthographic) => {

@@ -177,6 +177,12 @@ pub fn fit_viewport() -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
+pub fn toggle_projection() -> Result<(), String> {
+    send_view_command(app::ViewCommand::ToggleProjection)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
 pub fn set_render_resolution(percent: u32) -> Result<(), String> {
     send_view_command(app::ViewCommand::SetRenderResolution(percent))
 }
@@ -226,6 +232,11 @@ fn send_viewport_event(event: app::UserEvent) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn notify_web(event: &str, message: &str) {
     notify_web_value(event, &message.into());
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_web_projection(orthographic: bool) {
+    notify_web_value("projection", &orthographic.into());
 }
 
 #[cfg(target_arch = "wasm32")]

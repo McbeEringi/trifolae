@@ -1,7 +1,6 @@
 import { createCameraIndicator } from "./camera-indicator.js";
 import { createRhaiExtensions } from "../lib/editor.js";
 import { createViewport } from "../core/trifolae.js";
-import { compileShader } from "../core/export.js";
 import { createSceneStore } from "../lib/storage.js";
 import { setupStlExport } from "./stl-export.js";
 
@@ -32,8 +31,9 @@ sphere(10);
 const element = id => document.getElementById(id);
 const source = element("source");
 const scenePicker = element("scenes");
-const shaderButton = element("shader");
+const newButton = element("new");
 const fitButton = element("fit");
+const projectionButton = element("projection");
 const canvas = element("view");
 const resolution = element("resolution");
 const cameraIndicator = element("camera-indicator");
@@ -129,7 +129,7 @@ function newScene(name, value) {
   return rememberScene({ id: crypto.randomUUID(), name: candidate, source: value });
 }
 
-function download(filename, contents, type = "text/plain;charset=utf-8") {
+function download(filename, contents, type) {
   const url = URL.createObjectURL(new Blob([contents], { type }));
   const link = document.createElement("a");
   link.href = url;
@@ -159,7 +159,8 @@ if (!restoredScene) {
 selectScene(restoredScene, false);
 source.disabled = false;
 source.addEventListener("input", changeDocument);
-for (const id of ["scenes", "new", "open", "save"]) element(id).disabled = false;
+scenePicker.disabled = false;
+newButton.disabled = false;
 
 Promise.resolve(offlineReady).then(() => import("https://cm.6ca.me/index.mjs")).then(cm => {
   const { EditorView, setup, touchPanel } = cm;
@@ -182,30 +183,8 @@ Promise.resolve(offlineReady).then(() => import("https://cm.6ca.me/index.mjs")).
 });
 
 scenePicker.onchange = () => selectScene(scenes.get(scenePicker.value));
-element("new").onclick = () => selectScene(newScene("scene.rhai", DEFAULT_SCENE));
-element("open").onclick = () => element("file").click();
-element("file").onchange = async ({ target }) => {
-  const file = target.files[0];
-  target.value = "";
-  if (!file) return;
-  const requested = revision;
-  try {
-    const value = await file.text();
-    if (requested === revision) selectScene(newScene(file.name, value));
-  } catch {
-    appendLog(`${file.name} を読み込めません。`);
-  }
-};
-element("save").onclick = () => download(activeScene.name, text());
-shaderButton.onclick = async () => {
-  const name = activeScene.name;
-  try {
-    const shader = await compileShader(text());
-    download(name.replace(/\.rhai$/i, "") + ".wgsl", shader);
-  } catch (error) {
-    appendLog(String(error));
-  }
-};
+newButton.onclick = () => selectScene(newScene("scene.rhai", DEFAULT_SCENE));
+
 function viewportAction(action) {
   try {
     action();
@@ -222,6 +201,7 @@ function showResolution(percent) {
 }
 
 fitButton.onclick = () => viewportAction(() => viewport.resetCamera());
+projectionButton.onclick = () => viewportAction(() => viewport.toggleProjection());
 resolution.oninput = () => {
   showResolution(resolution.value);
   viewportAction(() => viewport.setPreviewResolution(resolution.valueAsNumber));
@@ -230,26 +210,30 @@ const showCamera = createCameraIndicator(cameraIndicator, axis =>
   viewportAction(() => viewport.setCameraAxis(axis)));
 appendLog("WebGPU を初期化中…");
 setupStlExport(() => ({ name: activeScene.name, source: text() }), download, appendLog);
-shaderButton.disabled = false;
 try {
   const startingRevision = revision;
   fitOnNextScene = false;
   viewport = await createViewport(canvas, {
     scene: { name: activeScene.name, source: text() },
     onCameraChange: showCamera,
+    onProjectionChange: orthographic => projectionButton.setAttribute("aria-pressed", String(orthographic)),
     onSceneResult: ({ error }) => { if (error) appendLog(error); },
     onLog: appendLog,
     onError(error) {
       viewport = undefined;
       appendLog(error.message);
       fitButton.disabled = true;
+      projectionButton.disabled = true;
       resolution.disabled = true;
       cameraIndicator.hidden = true;
     },
-    onFileCommand: command => element(command).click(),
+    onFileCommand: command => {
+      if (command === "new") newButton.click();
+    },
   });
   appendLog("WebGPU の初期化が完了しました。");
   fitButton.disabled = false;
+  projectionButton.disabled = false;
   showResolution(viewport.initialPreviewResolution);
   resolution.disabled = false;
   if (revision !== startingRevision) schedulePreview();

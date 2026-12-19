@@ -26,6 +26,7 @@ viewport.setScene({ name: "scene.rhai", source: "cube(20);" }, { fitCamera: true
 | `setScene({name, source}, {fitCamera = false} = {})` | シーンの更新を要求する。評価結果は `onSceneResult` に届く。失敗時は直前のプレビューを表示する |
 | `resetCamera()` | カメラを初期姿勢に戻し、シーンが収まる倍率にする |
 | `setCameraAxis(axis)` | `"+X"`、`"-X"`、`"+Y"`、`"-Y"`、`"+Z"`、`"-Z"` のいずれかに向ける |
+| `toggleProjection()` | 透視投影と平行投影を切り替える |
 | `zoomBy(logDelta)` | 倍率を対数差分で変更する。正の値はズームアウト |
 | `setPreviewResolution(percent)` | 操作中解像度を 20〜100% の範囲で 5% 刻みに設定する |
 
@@ -34,6 +35,7 @@ viewport.setScene({ name: "scene.rhai", source: "cube(20);" }, { fitCamera: true
 - `keyboardShortcuts` は既定で `true`。`false` では Canvas のキー操作とショートカットを無効化する。ドラッグ、ホイール、ピンチは利用できる。タッチ操作に使う Canvas には CSS で `touch-action: none` を設定する。
 - `onSceneResult({error})` はシーン更新の結果を受け取る。成功時の `error` は `null`。
 - `onCameraChange(axes)` は画面の右方向と上方向のワールド座標を `Float32Array` の `[rx, ry, rz, ux, uy, uz]` で受け取る。
+- `onProjectionChange(orthographic)` は起動時と投影切り替え時に呼ばれる。平行投影では `true`、透視投影では `false` を受け取る。
 - `onLog(messages)` は Rhai の `print` などを文字列配列で受け取る。
 - `onError(error)` は起動後のビューポートエラーを受け取る。
 - `onFileCommand(command)` はファイル操作の要求を `"new"` または `"open"` で受け取る。

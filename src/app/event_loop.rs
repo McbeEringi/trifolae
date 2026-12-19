@@ -185,9 +185,10 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((input, fit)) = self.pending_web_scene.take() {
                     state.set_web_scene(input, fit);
                 }
-                let resolution = state.view_status().render_resolution_percent;
+                let view = state.view_status();
                 self.state = Some(*state);
-                crate::notify_web("ready", &resolution.to_string());
+                crate::notify_web("ready", &view.render_resolution_percent.to_string());
+                crate::notify_web_projection(view.camera.orthographic);
             }
             #[cfg(target_arch = "wasm32")]
             UserEvent::WebReady(Err(error)) => {

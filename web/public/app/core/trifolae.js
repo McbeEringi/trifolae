@@ -4,12 +4,13 @@ import {
   set_camera_view,
   set_render_resolution,
   start_viewport,
+  toggle_projection,
   update_scene,
   zoom_viewport,
 } from "./wasm/trifolae_web_engine.js";
 
 export async function createViewport(canvas, {
-  scene, keyboardShortcuts = true, onSceneResult, onCameraChange, onLog, onError, onFileCommand,
+  scene, keyboardShortcuts = true, onSceneResult, onCameraChange, onProjectionChange, onLog, onError, onFileCommand,
 }) {
   await initializeEngine();
   return new Promise((resolve, reject) => {
@@ -20,6 +21,7 @@ export async function createViewport(canvas, {
       },
       resetCamera: () => fit_viewport(),
       setCameraAxis: axis => set_camera_view(axis),
+      toggleProjection: () => toggle_projection(),
       zoomBy: logDelta => zoom_viewport(logDelta),
       setPreviewResolution: percent => set_render_resolution(percent),
     };
@@ -51,6 +53,9 @@ export async function createViewport(canvas, {
           break;
         case "camera":
           onCameraChange?.(value);
+          break;
+        case "projection":
+          onProjectionChange?.(value);
           break;
         case "scene":
           onSceneResult?.({ error: value || null });
