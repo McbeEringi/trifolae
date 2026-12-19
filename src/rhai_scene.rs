@@ -189,6 +189,18 @@ mod tests {
     }
 
     #[test]
+    fn smooth_union_bounds_include_all_blend_steps() {
+        let sphere = compile("union(4, [sphere(10), sphere(10), sphere(10)])").unwrap();
+        assert_eq!(sphere.bounds(), ([-11.5625; 3], [11.5625; 3]));
+
+        let circle = compile("union(4, [circle(10), circle(10), circle(10)])").unwrap();
+        assert_eq!(
+            circle.bounds(),
+            ([-11.5625, -11.5625, -0.5], [11.5625, 11.5625, 0.5])
+        );
+    }
+
+    #[test]
     fn align_centers_a_composite_shape_when_requested() {
         let scene =
             compile("(cube(4).move([3, 4, 5]) + cube(2).move([10, 4, 5])).align([0, 0, 0])")

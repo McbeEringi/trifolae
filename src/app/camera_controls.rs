@@ -22,6 +22,15 @@ fn shortest_angle(from: f32, to: f32) -> f32 {
     (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
+fn zoomed_scale(current: f32, log_delta: f32) -> f32 {
+    // A fit or projection switch can put the current scale outside the manual zoom range.
+    // Let input move it back into range without snapping on the first step.
+    (current * log_delta.exp()).clamp(
+        MIN_CAMERA_DISTANCE.min(current),
+        MAX_CAMERA_DISTANCE.max(current),
+    )
+}
+
 pub(super) fn scene_reset_camera(
     camera: Camera,
     bounds: ([f32; 3], [f32; 3]),
@@ -279,14 +288,12 @@ impl State {
 
         let zoom = key_down(CameraKey::ZoomOut) as i32 - key_down(CameraKey::ZoomIn) as i32;
         if zoom != 0 {
-            let factor = (zoom as f32 * KEYBOARD_ZOOM_LOG_SPEED * dt).exp();
+            let log_delta = zoom as f32 * KEYBOARD_ZOOM_LOG_SPEED * dt;
             if self.camera_target.orthographic {
-                self.camera_target.ortho_half_height = (self.camera_target.ortho_half_height
-                    * factor)
-                    .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                self.camera_target.ortho_half_height =
+                    zoomed_scale(self.camera_target.ortho_half_height, log_delta);
             } else {
-                self.camera_target.distance = (self.camera_target.distance * factor)
-                    .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                self.camera_target.distance = zoomed_scale(self.camera_target.distance, log_delta);
             }
         }
     }
@@ -314,18 +321,8 @@ impl State {
     }
 
     pub(super) fn toggle_projection(&mut self) {
-        let focal_scale = 1.0 / (self.camera.fov_degrees.to_radians() * 0.5).tan();
-        if self.camera.orthographic {
-            self.camera.distance = (self.camera.ortho_half_height * focal_scale)
-                .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
-            self.camera.orthographic = false;
-        } else {
-            self.camera.ortho_half_height = self.camera.distance / focal_scale;
-            self.camera.orthographic = true;
-        }
-        self.camera_target.orthographic = self.camera.orthographic;
-        self.camera_target.distance = self.camera.distance;
-        self.camera_target.ortho_half_height = self.camera.ortho_half_height;
+        self.camera.toggle_projection();
+        self.sync_camera_target_to_actual();
         self.update_camera();
     }
 
@@ -357,11 +354,9 @@ impl State {
 
     fn apply_zoom_delta(&mut self, log_delta: f32, sample: Option<(Instant, f32)>) {
         if self.camera.orthographic {
-            self.camera.ortho_half_height = (self.camera.ortho_half_height * log_delta.exp())
-                .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+            self.camera.ortho_half_height = zoomed_scale(self.camera.ortho_half_height, log_delta);
         } else {
-            self.camera.distance = (self.camera.distance * log_delta.exp())
-                .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+            self.camera.distance = zoomed_scale(self.camera.distance, log_delta);
         }
         if let Some((at, elapsed)) = sample {
             self.record_zoom_sample(at, log_delta, elapsed);
@@ -498,8 +493,7 @@ impl State {
             } else {
                 self.camera.distance
             };
-            let next_scale = (current_scale * (self.zoom_velocity * dt).exp())
-                .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+            let next_scale = zoomed_scale(current_scale, self.zoom_velocity * dt);
             if (next_scale - current_scale).abs() <= f32::EPSILON {
                 self.zoom_velocity = 0.0;
             } else if self.camera.orthographic {

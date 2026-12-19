@@ -107,6 +107,12 @@ impl State {
                 &prepared.shader,
             );
             self.current_functions = prepared.functions;
+            let (old_min, old_max) = self.scene.bounds();
+            let (new_min, new_max) = prepared.scene.bounds();
+            self.render_bounds = (
+                std::array::from_fn(|axis| old_min[axis].min(new_min[axis])),
+                std::array::from_fn(|axis| old_max[axis].max(new_max[axis])),
+            );
             self.scene = prepared.scene;
             self.camera.morph = 0.0;
             self.morph_started = Instant::now();
@@ -218,6 +224,7 @@ impl State {
             &self.pipeline_layout,
             &shader_source,
         );
+        self.render_bounds = self.scene.bounds();
     }
 }
 

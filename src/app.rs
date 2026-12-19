@@ -117,6 +117,7 @@ pub(crate) struct State {
     #[cfg(not(target_arch = "wasm32"))]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     scene: scene::Scene,
+    render_bounds: ([f32; 3], [f32; 3]),
     current_functions: String,
     morph_started: Instant,
     morph_duration: Duration,
@@ -227,9 +228,10 @@ impl State {
         let render_resolution_percent = 25;
         #[cfg(not(target_arch = "wasm32"))]
         let render_resolution_percent = 50;
+        let render_bounds = scene.bounds();
         let initial_camera = camera_controls::scene_reset_camera(
             Camera::default(),
-            scene.bounds(),
+            render_bounds,
             size.width,
             initial_scene_view_height,
         );
@@ -271,7 +273,7 @@ impl State {
 
         let resolution = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport and visual scales"),
-            size: 112,
+            size: wgpu_layer::CAMERA_UNIFORM_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -284,6 +286,7 @@ impl State {
                 config.width,
                 initial_scene_view_height,
                 initial_camera,
+                render_bounds,
                 true,
                 0.0,
                 initial_background(),
@@ -434,6 +437,7 @@ impl State {
             #[cfg(not(target_arch = "wasm32"))]
             event_loop_proxy,
             scene,
+            render_bounds,
             current_functions: scene_function,
             morph_started: Instant::now(),
             morph_duration: Duration::from_millis(100),

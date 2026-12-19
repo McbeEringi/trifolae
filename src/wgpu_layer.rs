@@ -294,17 +294,20 @@ pub(crate) fn create_pipeline(
     })
 }
 
+// Eight vec4<f32> values, serialized in the same order as the WGSL uniform.
+pub(crate) const CAMERA_UNIFORM_SIZE: usize = 128;
+
 pub(crate) fn camera_bytes(
     width: u32,
     height: u32,
     reference_width: u32,
     reference_height: u32,
     camera: Camera,
+    scene_bounds: ([f32; 3], [f32; 3]),
     show_guides: bool,
     animation_time: f32,
     background_color: [u8; 3],
-) -> [u8; 112] {
-    // The WGSL uniform is seven vec4<f32> values, serialized explicitly.
+) -> [u8; CAMERA_UNIFORM_SIZE] {
     let safe_reference_height = reference_height.max(1) as f32;
     let focal_scale = 1.0 / (camera.fov_degrees.to_radians() * 0.5).tan();
     let view_scale = if camera.orthographic {
@@ -321,6 +324,11 @@ pub(crate) fn camera_bytes(
     let (grid_spacing, next_grid_spacing, grid_blend) = grid_scale_pair(target_spacing);
     let (label_spacing, next_label_spacing, label_blend) = label_scale_pair(target_spacing);
     let grid_fog_range = (view_scale * 2.5).max(grid_spacing * 8.0);
+    let [start_depth, primary_limit, secondary_limit] = if camera.orthographic {
+        camera.orthographic_depth(scene_bounds)
+    } else {
+        [0.0; 3]
+    };
     let values = [
         width as f32,
         height as f32,
@@ -350,8 +358,12 @@ pub(crate) fn camera_bytes(
         safe_reference_height,
         0.0,
         0.0,
+        start_depth,
+        primary_limit,
+        secondary_limit,
+        0.0,
     ];
-    let mut bytes = [0; 112];
+    let mut bytes = [0; CAMERA_UNIFORM_SIZE];
     for (i, value) in values.iter().enumerate() {
         bytes[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
     }

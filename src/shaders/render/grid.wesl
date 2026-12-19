@@ -10,7 +10,9 @@ public fn z_axis_hit(ray_origin: vec3<f32>, ray_dir: vec3<f32>, start_t: f32, ca
     if axis_denominator < 1.0e-6 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
     let axis_t = -dot(ray_origin.xy, ray_dir.xy) / axis_denominator;
     let t = start_t + axis_t;
-    if axis_t <= 0.0 || t >= ray_limit { return GuideHit(ray_limit, vec4<f32>(0.0)); }
+    if ((!orthographic || start_t > 0.0) && axis_t <= 0.0) || (!orthographic && t >= ray_limit) {
+        return GuideHit(ray_limit, vec4<f32>(0.0));
+    }
     let axis_point = ray_origin + ray_dir * axis_t;
     let radial_distance = length(axis_point.xy);
     let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
@@ -19,7 +21,7 @@ public fn z_axis_hit(ray_origin: vec3<f32>, ray_dir: vec3<f32>, start_t: f32, ca
     if coverage <= 0.0 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
     let distance = length(axis_point - fog_origin);
     let fog = exp(-distance / viewport.visual.y);
-    let distance_fade = camera_distance_fade(length(axis_point - camera_position), t, ray_limit);
+    let distance_fade = camera_distance_fade(axis_point, camera_position, t, ray_limit);
     return GuideHit(t, vec4<f32>(0.18, 0.4, 0.95, coverage * fog * distance_fade));
 }
 

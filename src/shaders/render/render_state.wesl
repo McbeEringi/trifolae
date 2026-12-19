@@ -6,13 +6,17 @@ public struct Viewport {
     focus_point: vec4<f32>, // orbit target / orthographic fog origin
     animation: vec4<f32>, // elapsed seconds for time-dependent scene functions
     reference: vec4<f32>, // native view width and height for screen-stable grid styling
+    ortho_depth: vec4<f32>, // start relative to focus point, primary length, refracted segment length
 };
 
 @group(0) @binding(0) public var<uniform> viewport: Viewport;
 @group(0) @binding(1) public var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(2) public var glyph_sampler: sampler;
 
-public fn camera_distance_fade(distance: f32, ray_distance: f32, ray_limit: f32) -> f32 {
+public fn camera_distance_fade(position: vec3<f32>, camera_position: vec3<f32>, ray_distance: f32, ray_limit: f32) -> f32 {
+    // An orthographic ray starts at the scene bounds. Its start plane is not a visual fade plane.
+    if viewport.camera.z > 0.5 { return 1.0; }
+    let distance = length(position - camera_position);
     let near_span = max(viewport.camera.x * 0.17632698, 0.01);
     let far_span = max(ray_limit * 0.17632698, 0.01);
     // Fade within a 20-degree-equivalent shell around the orbit distance.

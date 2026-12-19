@@ -91,7 +91,7 @@ impl Shape2 {
             }
             Self::SmoothUnion { k, shapes } => {
                 let (min, max) = union_bounds2(shapes);
-                let pad = *k * 0.25;
+                let pad = smooth_union_padding(*k, shapes.len());
                 ([min[0] - pad, min[1] - pad], [max[0] + pad, max[1] + pad])
             }
             Self::SmoothDifference { k, shapes } => {
@@ -231,7 +231,7 @@ impl Shape {
             | Shape::MaterialRefraction { shape, .. } => shape.bounds(),
             Shape::SmoothUnion { k, shapes } => {
                 let (min, max) = union_bounds(shapes);
-                let pad = [*k * 0.25; 3];
+                let pad = [smooth_union_padding(*k, shapes.len()); 3];
                 (sub(min, pad), add(max, pad))
             }
             Shape::SmoothDifference { shapes, .. } => {
@@ -265,6 +265,17 @@ fn transform_bounds(
         out_max = component_max(out_max, point);
     }
     (out_min, out_max)
+}
+
+fn smooth_union_padding(k: f32, shape_count: usize) -> f32 {
+    // For a common lower bound on the inputs, a left-folded smooth minimum can
+    // lower the field further at each join. Work in units of k.
+    let mut padding = 0.0;
+    for _ in 1..shape_count {
+        let remaining = 1.0 - padding;
+        padding += remaining * remaining * 0.25;
+    }
+    padding * k.max(0.0)
 }
 
 pub(super) fn union_bounds(shapes: &[Shape]) -> ([f32; 3], [f32; 3]) {
