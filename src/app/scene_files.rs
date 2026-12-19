@@ -84,6 +84,7 @@ impl State {
 
     #[cfg(target_arch = "wasm32")]
     pub(super) fn set_web_scene(&mut self, input: io::SceneInput, fit: bool) {
+        crate::notify_web("scene_reload", "");
         self.scene_input = input;
         self.web_fit_pending |= fit;
         let fit = self.web_fit_pending;

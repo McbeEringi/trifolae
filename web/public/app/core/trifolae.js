@@ -10,7 +10,7 @@ import {
 } from "./wasm/trifolae_web_engine.js";
 
 export async function createViewport(canvas, {
-  scene, keyboardShortcuts = true, onSceneResult, onCameraChange, onProjectionChange, onLog, onError, onFileCommand,
+  scene, keyboardShortcuts = true, onSceneReload, onSceneResult, onCameraChange, onProjectionChange, onLog, onError, onFileCommand,
 }) {
   await initializeEngine();
   return new Promise((resolve, reject) => {
@@ -56,6 +56,9 @@ export async function createViewport(canvas, {
           break;
         case "projection":
           onProjectionChange?.(value);
+          break;
+        case "scene_reload":
+          onSceneReload?.();
           break;
         case "scene":
           onSceneResult?.({ error: value || null });

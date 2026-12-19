@@ -30,12 +30,17 @@
           <textarea id="source" aria-label="Rhai ソース" spellcheck="false" disabled></textarea>
         </div>
         <footer>
-          <span id="stl-feedback" hidden>
-            <span id="stl-status" role="status"></span>
-            <progress id="stl-progress" max="100" aria-label="STL 書き出しの進捗" hidden></progress>
-            <button id="stl-cancel" type="button" aria-label="STL 書き出しを中断" hidden>中断</button>
-          </span>
-          <pre id="app-log" role="log" aria-label="Trifolae のログ"></pre>
+          <pre id="app-log" role="log" aria-label="Trifolae のログ" tabindex="0"></pre>
+          <div class="editor-status">
+            <span id="save-status" role="status"></span>
+            <div id="stl-feedback" hidden>
+              <span class="stl-progress-indicator">
+                <progress id="stl-progress" max="100" aria-label="STL 書き出しの進捗"></progress>
+                <output id="stl-percent" for="stl-progress" aria-hidden="true">0%</output>
+              </span>
+              <button id="stl-cancel" type="button" aria-label="STL 書き出しを中断">中断</button>
+            </div>
+          </div>
         </footer>
       </section>
       <section class="preview" aria-label="3D プレビュー">

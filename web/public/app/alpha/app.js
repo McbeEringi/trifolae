@@ -38,17 +38,30 @@ const canvas = element("view");
 const resolution = element("resolution");
 const cameraIndicator = element("camera-indicator");
 const appLog = element("app-log");
-let lastLogMessage;
+const saveStatus = element("save-status");
+let statusTimeout;
 
 function appendLog(messages) {
-  const footer = appLog.parentElement;
-  const atEnd = footer.scrollHeight - footer.scrollTop - footer.clientHeight < 2;
+  const atEnd = appLog.scrollHeight - appLog.scrollTop - appLog.clientHeight < 2;
   for (const message of [].concat(messages).slice(-256)) {
     appLog.append(`${message}\n`);
-    lastLogMessage = message;
   }
   while (appLog.childNodes.length > 256) appLog.firstChild.remove();
-  if (atEnd) footer.scrollTop = footer.scrollHeight;
+  if (atEnd) appLog.scrollTop = appLog.scrollHeight;
+}
+
+function showEditorStatus(messages) {
+  const message = Array.isArray(messages) ? messages.at(-1) : messages;
+  const line = (message ?? "").trimEnd().split(/\r\n?|\n/).at(-1);
+  clearTimeout(statusTimeout);
+  if (saveStatus.textContent !== line) {
+    saveStatus.textContent = line;
+    saveStatus.title = line;
+  }
+  statusTimeout = setTimeout(() => {
+    saveStatus.textContent = "";
+    saveStatus.removeAttribute("title");
+  }, 2000);
 }
 
 let viewport;
@@ -94,7 +107,7 @@ function changeDocument() {
 function queueSave() {
   const savingRevision = revision;
   const reportSaved = message => {
-    if (savingRevision === revision && lastLogMessage !== message) appendLog(message);
+    if (savingRevision === revision) showEditorStatus(message);
   };
   sceneStore.saveScene(activeScene).then(
     () => reportSaved("端末内に保存済み"),
@@ -144,7 +157,7 @@ try {
   saved.scenes.forEach(rememberScene);
   restoredScene = scenes.get(saved.active) ?? saved.scenes[0];
 } catch {
-  appendLog("端末内の保存データを読み込めません");
+  showEditorStatus("端末内の保存データを読み込めません");
 }
 if (!restoredScene) {
   try {
@@ -209,7 +222,7 @@ resolution.oninput = () => {
 const showCamera = createCameraIndicator(cameraIndicator, axis =>
   viewportAction(() => viewport.setCameraAxis(axis)));
 appendLog("WebGPU を初期化中…");
-setupStlExport(() => ({ name: activeScene.name, source: text() }), download, appendLog);
+setupStlExport(() => ({ name: activeScene.name, source: text() }), download, showEditorStatus);
 try {
   const startingRevision = revision;
   fitOnNextScene = false;
@@ -217,6 +230,7 @@ try {
     scene: { name: activeScene.name, source: text() },
     onCameraChange: showCamera,
     onProjectionChange: orthographic => projectionButton.setAttribute("aria-pressed", String(orthographic)),
+    onSceneReload: () => appLog.replaceChildren(),
     onSceneResult: ({ error }) => { if (error) appendLog(error); },
     onLog: appendLog,
     onError(error) {

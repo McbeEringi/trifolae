@@ -69,9 +69,10 @@ section { min-width: 0; min-height: 0; }
 #editor .cm-scroller { overflow: auto; }
 #editor .cm-completionInfo { white-space: pre-wrap; }
 footer {
-  align-items: flex-start;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
   max-height: 40%;
-  overflow: auto;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
 }
@@ -171,14 +172,27 @@ footer {
 .camera-axis-tip:hover { background: #343d48; }
 .camera-axis-tip:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 #app-log:empty { display: none; }
-footer [role="status"], #app-log { font-family: monospace; }
+.editor-status {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  gap: 0.75rem;
+  line-height: 1.4;
+  min-height: 1lh;
+}
+footer [role="status"], footer [role="log"] { font-family: monospace; }
 #stl-feedback:not([hidden]) {
-  display: inline-flex;
+  display: flex;
+  margin-inline-start: auto;
+  min-width: 0;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 0.5rem;
 }
-#stl-progress { width: 8rem; max-width: 100%; }
+.stl-progress-indicator { display: inline-flex; min-width: 0; align-items: center; gap: 0.35rem; }
+#stl-progress { width: 8rem; min-width: 0; max-width: 100%; }
+#stl-percent { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 #stl-options, #stl-main-thread {
   max-width: min(28rem, calc(100% - 2rem));
   border: 1px solid #505d6e;
@@ -192,11 +206,18 @@ footer [role="status"], #app-log { font-family: monospace; }
 #stl-options label { display: grid; grid-template-columns: 1fr minmax(0, 7rem); align-items: center; gap: 0.75rem; }
 .dialog-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
 #app-log {
-  flex-basis: 100%;
   margin: 0;
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+#save-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 650px) {

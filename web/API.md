@@ -33,6 +33,7 @@ viewport.setScene({ name: "scene.rhai", source: "cube(20);" }, { fitCamera: true
 `scene` 以外の初期化オプションは省略できる。
 
 - `keyboardShortcuts` は既定で `true`。`false` では Canvas のキー操作とショートカットを無効化する。ドラッグ、ホイール、ピンチは利用できる。タッチ操作に使う Canvas には CSS で `touch-action: none` を設定する。
+- `onSceneReload()` は `setScene()` で指定したシーンの評価を始める直前に呼ばれる。
 - `onSceneResult({error})` はシーン更新の結果を受け取る。成功時の `error` は `null`。
 - `onCameraChange(axes)` は画面の右方向と上方向のワールド座標を `Float32Array` の `[rx, ry, rz, ux, uy, uz]` で受け取る。
 - `onProjectionChange(orthographic)` は起動時と投影切り替え時に呼ばれる。平行投影では `true`、透視投影では `false` を受け取る。

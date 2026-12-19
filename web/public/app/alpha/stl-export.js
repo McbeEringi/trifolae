@@ -8,8 +8,8 @@ export function setupStlExport(scene, download, onLog) {
   const cell = form.elements.namedItem("cell-size");
   const tolerance = form.elements.namedItem("tolerance");
   const feedback = document.getElementById("stl-feedback");
-  const status = document.getElementById("stl-status");
   const progressBar = document.getElementById("stl-progress");
+  const percentOutput = document.getElementById("stl-percent");
   const cancel = document.getElementById("stl-cancel");
   let activeExport;
 
@@ -17,7 +17,7 @@ export function setupStlExport(scene, download, onLog) {
   button.onclick = () => dialog.showModal();
   cancel.onclick = () => {
     cancel.disabled = true;
-    status.textContent = "STL を中断中…";
+    onLog("STL を中断中…");
     activeExport?.abort();
   };
   form.onsubmit = async event => {
@@ -38,19 +38,17 @@ export function setupStlExport(scene, download, onLog) {
     const { signal } = activeExport;
     dialog.close();
     button.disabled = true;
-    status.textContent = "STL を生成中…";
+    onLog("STL を生成中…");
     progressBar.removeAttribute("value");
-    progressBar.hidden = false;
-    cancel.hidden = false;
+    percentOutput.value = "0%";
     cancel.disabled = false;
     feedback.hidden = false;
     const onProgress = progress => {
       if (signal.aborted) return;
       const percent = Math.floor(Math.max(0, Math.min(1, progress)) * 100);
-      const label = `STL を生成中… ${percent}%`;
-      if (status.textContent === label) return;
+      if (progressBar.hasAttribute("value") && progressBar.value === percent) return;
       progressBar.value = percent;
-      status.textContent = label;
+      percentOutput.value = `${percent}%`;
     };
     try {
       const bytes = await exportStl(input.source, {
@@ -59,30 +57,31 @@ export function setupStlExport(scene, download, onLog) {
           if (mode === "worker") onLog(["STL 書き出し · WebGPU は Worker スレッドで実行"]);
         },
         async allowMainThread() {
-          status.textContent = "書き出しの確認待ち…";
-          progressBar.hidden = true;
-          cancel.hidden = true;
+          onLog("STL 書き出しの確認待ち…");
+          feedback.hidden = true;
           mainThreadDialog.returnValue = "cancel";
           mainThreadDialog.showModal();
           await new Promise(resolve => mainThreadDialog.addEventListener("close", resolve, { once: true }));
-          status.textContent = "STL を生成中…";
-          progressBar.hidden = false;
-          cancel.hidden = false;
-          return mainThreadDialog.returnValue === "export";
+          const confirmed = mainThreadDialog.returnValue === "export";
+          if (confirmed) {
+            onLog("メインスレッドで STL を生成中…");
+            feedback.hidden = false;
+          }
+          return confirmed;
         },
       });
       signal.throwIfAborted();
       const filename = input.name.replace(/\.rhai$/i, "") + ".stl";
       download(filename, bytes, "model/stl");
-      status.textContent = "STL を生成しました。";
+      onLog("STL を生成しました。");
     } catch (error) {
-      status.textContent = signal.aborted
+      const message = signal.aborted
         ? "STL の書き出しを中断しました。"
         : error?.name === "AbortError" ? error.message : `STL を生成できません。 ${error.message ?? error}`;
+      onLog(message);
     } finally {
       activeExport = undefined;
-      progressBar.hidden = true;
-      cancel.hidden = true;
+      feedback.hidden = true;
       button.disabled = false;
     }
   };
