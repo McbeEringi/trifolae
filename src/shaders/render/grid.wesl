@@ -1,20 +1,26 @@
 import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, camera_distance_fade};
 
-public fn z_axis_overlay(ray_origin: vec3<f32>, ray_dir: vec3<f32>, camera_position: vec3<f32>, fog_origin: vec3<f32>, fog_range: f32, half_height: f32, orthographic: bool, ray_limit: f32) -> vec4<f32> {
+public struct GuideHit {
+    t: f32,
+    color: vec4<f32>,
+}
+
+public fn z_axis_hit(ray_origin: vec3<f32>, ray_dir: vec3<f32>, start_t: f32, camera_position: vec3<f32>, fog_origin: vec3<f32>, half_height: f32, orthographic: bool, ray_limit: f32) -> GuideHit {
     let axis_denominator = dot(ray_dir.xy, ray_dir.xy);
-    if axis_denominator < 1.0e-6 { return vec4<f32>(0.0); }
+    if axis_denominator < 1.0e-6 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
     let axis_t = -dot(ray_origin.xy, ray_dir.xy) / axis_denominator;
-    if axis_t <= 0.0 { return vec4<f32>(0.0); }
+    let t = start_t + axis_t;
+    if axis_t <= 0.0 || t >= ray_limit { return GuideHit(ray_limit, vec4<f32>(0.0)); }
     let axis_point = ray_origin + ray_dir * axis_t;
     let radial_distance = length(axis_point.xy);
-    let perspective_pixel = 2.0 * axis_t / (viewport.camera.y * viewport.reference.y);
+    let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
     let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic), 0.0005);
     let coverage = 1.0 - smoothstep(pixel_world * 0.6, pixel_world * 1.4, radial_distance);
-    if coverage <= 0.0 { return vec4<f32>(0.0); }
+    if coverage <= 0.0 { return GuideHit(ray_limit, vec4<f32>(0.0)); }
     let distance = length(axis_point - fog_origin);
-    let fog = exp(-distance / fog_range);
-    let distance_fade = camera_distance_fade(length(axis_point - camera_position), axis_t, ray_limit);
-    return vec4<f32>(0.18, 0.4, 0.95, coverage * fog * distance_fade);
+    let fog = exp(-distance / viewport.visual.y);
+    let distance_fade = camera_distance_fade(length(axis_point - camera_position), t, ray_limit);
+    return GuideHit(t, vec4<f32>(0.18, 0.4, 0.95, coverage * fog * distance_fade));
 }
 
 fn label_character(character: i32, value: i32, digit_count: i32, decimal_digits: i32, value_scale: i32) -> i32 {

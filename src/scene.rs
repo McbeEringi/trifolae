@@ -91,6 +91,10 @@ pub(crate) enum Shape {
         opacity: f32,
         shape: Box<Shape>,
     },
+    MaterialRefraction {
+        ior: f32,
+        shape: Box<Shape>,
+    },
     SmoothUnion {
         k: f32,
         shapes: Vec<Shape>,
@@ -174,6 +178,10 @@ pub(crate) enum Shape2 {
     },
     MaterialOpacity {
         opacity: f32,
+        shape: Box<Shape2>,
+    },
+    MaterialRefraction {
+        ior: f32,
         shape: Box<Shape2>,
     },
     SmoothUnion {

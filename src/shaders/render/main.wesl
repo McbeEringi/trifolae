@@ -1,7 +1,9 @@
-import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
-import package::render::grid::{z_axis_overlay, grid_layer};
+import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to, scene_ior_from, scene_ior_to};
+import package::render::grid::{GuideHit, z_axis_hit, grid_layer};
 import package::render::render_state::{viewport, camera_distance_fade};
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
+
+const HIT_EPSILON: f32 = 0.001;
 
 fn scene_sdf(p: vec3<f32>) -> f32 {
     let blend = pow(viewport.camera.w, 0.3);
@@ -19,6 +21,13 @@ fn scene_material(p: vec3<f32>) -> vec4<f32> {
     return mix(scene_material_from(p), scene_material_to(p), blend);
 }
 
+fn scene_ior(p: vec3<f32>) -> f32 {
+    let blend = pow(viewport.camera.w, 0.3);
+    if blend >= 1.0 { return scene_ior_to(p); }
+    if blend <= 0.0 { return scene_ior_from(p); }
+    return mix(scene_ior_from(p), scene_ior_to(p), blend);
+}
+
 fn normal_at(p: vec3<f32>) -> vec3<f32> {
     let e = 0.001;
     return normalize(vec3<f32>(
@@ -26,6 +35,55 @@ fn normal_at(p: vec3<f32>) -> vec3<f32> {
         scene_sdf(p + vec3<f32>(0.0, e, 0.0)) - scene_sdf(p - vec3<f32>(0.0, e, 0.0)),
         scene_sdf(p + vec3<f32>(0.0, 0.0, e)) - scene_sdf(p - vec3<f32>(0.0, 0.0, e)),
     ));
+}
+
+fn shade_surface(color: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    let light = normalize(vec3<f32>(-0.5, 0.8, 1.0));
+    let diffuse = max(dot(normal, light), 0.0);
+    let rim = pow(1.0 - max(dot(normal, -direction), 0.0), 3.0);
+    return color * (0.18 + 0.82 * diffuse) + color * 0.18 * rim;
+}
+
+struct Guides {
+    grid: GuideHit,
+    axis: GuideHit,
+    grid_drawn: bool,
+    axis_drawn: bool,
+}
+
+fn take_guides(guides: ptr<function, Guides>, depth: f32, include_grid: bool) -> vec4<f32> {
+    let grid = (*guides).grid;
+    let axis = (*guides).axis;
+    let draw_grid = include_grid && !(*guides).grid_drawn && grid.color.a > 0.0 && grid.t <= depth;
+    let draw_axis = !(*guides).axis_drawn && axis.color.a > 0.0 && axis.t <= depth;
+    (*guides).grid_drawn = (*guides).grid_drawn || draw_grid;
+    (*guides).axis_drawn = (*guides).axis_drawn || draw_axis;
+    let grid_color = select(vec4<f32>(0.0), grid.color, draw_grid);
+    let axis_color = select(vec4<f32>(0.0), axis.color, draw_axis);
+    let axis_first = axis.t < grid.t;
+    let near = select(grid_color, axis_color, axis_first);
+    let far = select(axis_color, grid_color, axis_first);
+    let far_alpha = far.a * (1.0 - near.a);
+    return vec4<f32>(near.rgb * near.a + far.rgb * far_alpha, near.a + far_alpha);
+}
+
+fn secondary_grid(origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
+    if viewport.scale.w <= 0.5 || abs(direction.z) <= 0.0001 {
+        return GuideHit(ray_limit, vec4<f32>(0.0));
+    }
+    let distance = -origin.z / direction.z;
+    let t = start_t + distance;
+    if distance <= 0.0 || t >= ray_limit {
+        return GuideHit(ray_limit, vec4<f32>(0.0));
+    }
+    let position = origin + direction * distance;
+    // Estimate footprint without derivatives inside a ray-dependent branch.
+    let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
+    let pixel_world = select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic);
+    let footprint = pixel_world * (vec2<f32>(1.0) + abs(direction.xy / direction.z));
+    var grid = grid_layer(position, footprint, t, orthographic, half_height);
+    grid.a *= camera_distance_fade(length(position - camera_position), t, ray_limit);
+    return GuideHit(t, grid);
 }
 
 @vertex
@@ -49,7 +107,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let up = normalize(cross(right, forward));
     let orthographic = viewport.camera.z > 0.5;
     let half_height = select(viewport.camera.x / viewport.camera.y, viewport.focus_point.w, orthographic);
-    let grid_fog_range = viewport.visual.y;
+    let fog_origin = select(camera_position, focus_point, orthographic);
     let perspective_ray_limit = viewport.camera.x * 3.0 + length(focus_point);
     let orthographic_ray_limit = viewport.camera.x + half_height * 3.0 + length(focus_point);
     let ray_limit = select(perspective_ray_limit, max(perspective_ray_limit, orthographic_ray_limit), orthographic);
@@ -65,6 +123,9 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     var transmittance = 1.0;
     var first_hit_t = 1.0e20;
     var t = 0.0;
+    var segment_origin = ray_origin;
+    var segment_start_t = 0.0;
+    var medium_ior = 1.0;
     var nearest_d = 1.0e20;
     var nearest_t = 0.0;
     var nearest_p = ray_origin;
@@ -73,54 +134,77 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let grid_direction = select(-abs_grid_direction, abs_grid_direction, ray_dir.z >= 0.0);
     let t_to_grid = -ray_origin.z / grid_direction;
     let hits_grid = abs(ray_dir.z) > 0.0001 && t_to_grid > 0.0 && t_to_grid < ray_limit;
-    let grid_t = select(1.0e20, t_to_grid, hits_grid);
-    var grid_drawn = false;
-    var grid = vec4<f32>(0.0);
+    let missed_guide = GuideHit(ray_limit, vec4<f32>(0.0));
+    var guides = Guides(missed_guide, missed_guide, false, false);
     if viewport.scale.w > 0.5 {
+        guides.axis = z_axis_hit(ray_origin, ray_dir, 0.0, camera_position, fog_origin, half_height, orthographic, ray_limit);
         // Neighboring fragments must also supply derivatives when their rays miss the grid.
         let grid_position = ray_origin + ray_dir * clamp(t_to_grid, 0.0, ray_limit);
         let grid_footprint = fwidth(grid_position.xy) * (viewport.view.y / viewport.reference.y);
         if hits_grid {
-            grid = grid_layer(grid_position, grid_footprint, grid_t, orthographic, half_height);
-            grid.a *= camera_distance_fade(length(grid_position - camera_position), grid_t, ray_limit);
+            var grid = grid_layer(grid_position, grid_footprint, t_to_grid, orthographic, half_height);
+            grid.a *= camera_distance_fade(length(grid_position - camera_position), t_to_grid, ray_limit);
+            guides.grid = GuideHit(t_to_grid, grid);
         }
     }
-    let hit_epsilon = 0.001;
-
     // Front-to-back alpha compositing. Transparent surfaces do not terminate the ray.
     for (var i = 0; i < 256; i = i + 1) {
         if transmittance < 0.01 { break; }
-        if grid.a > 0.0 && !grid_drawn && grid_t <= t && grid_t < first_hit_t {
-            color += transmittance * grid.a * grid.rgb;
-            transmittance *= 1.0 - grid.a;
-            grid_drawn = true;
-        }
         if t > ray_limit { break; }
-        let p = ray_origin + ray_dir * t;
+        let p = segment_origin + ray_dir * (t - segment_start_t);
         let d = scene_sdf(p);
         if d > 0.0 && d < nearest_d {
             nearest_d = d;
             nearest_t = t;
             nearest_p = p;
         }
-        if !armed_for_surface && abs(d) > hit_epsilon * 3.0 {
+        if !armed_for_surface && abs(d) > HIT_EPSILON * 3.0 {
             armed_for_surface = true;
         }
-        if armed_for_surface && abs(d) < hit_epsilon {
+        if armed_for_surface && abs(d) < HIT_EPSILON {
+            let foreground = take_guides(&guides, t, first_hit_t == 1.0e20 || segment_start_t > 0.0);
+            color += transmittance * foreground.rgb;
+            transmittance *= 1.0 - foreground.a;
             if first_hit_t == 1.0e20 { first_hit_t = t; }
             let material = scene_material(p);
             let n = normal_at(p);
-            let light = normalize(vec3<f32>(-0.5, 0.8, 1.0));
-            let diffuse = max(dot(n, light), 0.0);
-            let rim = pow(1.0 - max(dot(n, -ray_dir), 0.0), 3.0);
-            let surface_color = material.rgb * (0.18 + 0.82 * diffuse) + material.rgb * 0.18 * rim;
-            let surface_alpha = material.a * camera_distance_fade(length(p - camera_position), t, ray_limit);
+            let fade = camera_distance_fade(length(p - camera_position), t, ray_limit);
+            let surface_color = shade_surface(material.rgb, n, ray_dir);
+            let surface_alpha = material.a * fade;
             color += transmittance * surface_alpha * surface_color;
             transmittance *= 1.0 - surface_alpha;
+            if transmittance >= 0.01 {
+                let entering = dot(ray_dir, n) < 0.0;
+                let surface_ior = max(scene_ior(p), 1.0e-6);
+                let incident_ior = select(medium_ior, surface_ior, !entering && first_hit_t == t);
+                let next_ior = select(1.0, surface_ior, entering);
+                if incident_ior != next_ior {
+                    let normal = select(-n, n, entering);
+                    let ratio = min(incident_ior / next_ior, 1.0e6);
+                    let direction = refract(ray_dir, normal, ratio);
+                    if dot(direction, direction) > 0.0 {
+                        ray_dir = normalize(direction);
+                        medium_ior = next_ior;
+                    } else {
+                        ray_dir = reflect(ray_dir, normal);
+                        medium_ior = incident_ior;
+                    }
+                    segment_origin = p;
+                    segment_start_t = t;
+                    if viewport.scale.w > 0.5 {
+                        if !guides.grid_drawn {
+                            guides.grid = secondary_grid(p, ray_dir, t, ray_limit, camera_position, orthographic, half_height);
+                        }
+                        if !guides.axis_drawn {
+                            guides.axis = z_axis_hit(p, ray_dir, t, camera_position, fog_origin, half_height, orthographic, ray_limit);
+                        }
+                    }
+                }
+            }
             armed_for_surface = false;
-            t += hit_epsilon * 2.5;
+            t += HIT_EPSILON * 2.5;
         } else {
-            t += max(abs(d), hit_epsilon * 0.5);
+            t += max(abs(d), HIT_EPSILON * 0.5);
         }
     }
 
@@ -129,6 +213,9 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         let perspective_pixel = 2.0 * nearest_t / (viewport.camera.y * viewport.view.y);
         let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.view.y, orthographic), 0.0005);
         if nearest_d < pixel_world {
+            let foreground = take_guides(&guides, nearest_t, true);
+            color += transmittance * foreground.rgb;
+            transmittance *= 1.0 - foreground.a;
             let coverage = (1.0 - smoothstep(0.0, pixel_world, nearest_d))
                 * camera_distance_fade(length(nearest_p - camera_position), nearest_t, ray_limit);
             let material = scene_material(nearest_p);
@@ -143,14 +230,8 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    let background_color = mix(background, grid.rgb, select(grid.a, 0.0, grid_drawn));
-    color += transmittance * background_color;
-
-    if viewport.scale.w > 0.5 {
-        let fog_origin = select(camera_position, focus_point, orthographic);
-        let z_axis = z_axis_overlay(ray_origin, ray_dir, camera_position, fog_origin, grid_fog_range, half_height, orthographic, ray_limit);
-        if z_axis.a > 0.0 { color = mix(color, z_axis.rgb, z_axis.a * transmittance); }
-    }
+    let remaining_guides = take_guides(&guides, ray_limit, true);
+    color += transmittance * (remaining_guides.rgb + (1.0 - remaining_guides.a) * background);
 
     // A changing time hash makes each actual SDF redraw visible during debugging.
     // let marker_size = 16.0;

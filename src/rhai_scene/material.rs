@@ -4,7 +4,7 @@ use crate::scene::{Material, Shape, Shape2};
 
 use super::{
     EvalResult,
-    values::{num_option, number, options, vector},
+    values::{num_option, number, options, positive, vector},
 };
 
 macro_rules! register_material {
@@ -41,6 +41,17 @@ macro_rules! register_material {
                 shape,
                 num_option(&args, "value", Material::default().opacity)?,
             )
+        });
+        $engine.register_fn("reflact", |shape: $kind| shape.with_refraction(1.0));
+        $engine.register_fn(
+            "reflact",
+            |shape: $kind, value: Dynamic| -> EvalResult<$kind> {
+                Ok(shape.with_refraction(positive(number(&value)?)?))
+            },
+        );
+        $engine.register_fn("reflact", |shape: $kind, args: Map| -> EvalResult<$kind> {
+            options(&args, &["value"])?;
+            Ok(shape.with_refraction(positive(num_option(&args, "value", 1.0)?)?))
         });
     };
 }
@@ -91,6 +102,7 @@ fn parse_color(hex: &str) -> EvalResult<Color> {
 trait MaterialShape: Sized {
     fn with_color(self, color: [f32; 3]) -> Self;
     fn with_opacity(self, opacity: f32) -> Self;
+    fn with_refraction(self, ior: f32) -> Self;
 }
 
 macro_rules! impl_material_shape {
@@ -105,6 +117,12 @@ macro_rules! impl_material_shape {
             fn with_opacity(self, opacity: f32) -> Self {
                 Self::MaterialOpacity {
                     opacity,
+                    shape: Box::new(self),
+                }
+            }
+            fn with_refraction(self, ior: f32) -> Self {
+                Self::MaterialRefraction {
+                    ior,
                     shape: Box::new(self),
                 }
             }

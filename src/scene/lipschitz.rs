@@ -47,9 +47,9 @@ impl Shape2 {
                 (1.0 - x).abs() * a.distance_lipschitz_bound()
                     + x.abs() * b.distance_lipschitz_bound()
             }
-            Self::MaterialColor { shape, .. } | Self::MaterialOpacity { shape, .. } => {
-                shape.distance_lipschitz_bound()
-            }
+            Self::MaterialColor { shape, .. }
+            | Self::MaterialOpacity { shape, .. }
+            | Self::MaterialRefraction { shape, .. } => shape.distance_lipschitz_bound(),
             Self::Circle { .. }
             | Self::Pie { .. }
             | Self::RoundedPie { .. }
@@ -99,7 +99,8 @@ impl Shape {
             | Self::Offset { shape, .. }
             | Self::Shell { shape, .. }
             | Self::MaterialColor { shape, .. }
-            | Self::MaterialOpacity { shape, .. } => shape.distance_lipschitz_bound(),
+            | Self::MaterialOpacity { shape, .. }
+            | Self::MaterialRefraction { shape, .. } => shape.distance_lipschitz_bound(),
             Self::Scale { factor, shape } => {
                 let min_scale = factor
                     .iter()

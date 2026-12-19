@@ -29,6 +29,7 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
         format!(
             "{to}\n\
              public fn scene_sdf_from(p: vec3<f32>) -> f32 {{ return scene_sdf_to(p); }}\n\
+             public fn scene_ior_from(p: vec3<f32>) -> f32 {{ return scene_ior_to(p); }}\n\
              public fn scene_material_from(p: vec3<f32>) -> vec4<f32> {{ return scene_material_to(p); }}"
         )
     } else {
@@ -139,6 +140,7 @@ pub fn mesh_evaluator(scene_functions: &str) -> Result<String, String> {
 fn rename_scene_functions(functions: &str, suffix: &str) -> String {
     functions
         .replace("fn scene_sdf(", &format!("public fn scene_sdf_{suffix}("))
+        .replace("fn scene_ior(", &format!("public fn scene_ior_{suffix}("))
         .replace(
             "fn scene_material(",
             &format!("public fn scene_material_{suffix}("),

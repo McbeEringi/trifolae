@@ -120,9 +120,9 @@ impl Shape2 {
                 ];
                 ([-radius[0], -radius[1]], radius)
             }
-            Self::MaterialColor { shape, .. } | Self::MaterialOpacity { shape, .. } => {
-                shape.bounds()
-            }
+            Self::MaterialColor { shape, .. }
+            | Self::MaterialOpacity { shape, .. }
+            | Self::MaterialRefraction { shape, .. } => shape.bounds(),
             Self::Morph { a, b, x } => morph_bounds(a.bounds(), b.bounds(), *x),
         }
     }
@@ -226,9 +226,9 @@ impl Shape {
                 let pad = [*thickness * 0.5; 3];
                 (sub(min, pad), add(max, pad))
             }
-            Shape::MaterialColor { shape, .. } | Shape::MaterialOpacity { shape, .. } => {
-                shape.bounds()
-            }
+            Shape::MaterialColor { shape, .. }
+            | Shape::MaterialOpacity { shape, .. }
+            | Shape::MaterialRefraction { shape, .. } => shape.bounds(),
             Shape::SmoothUnion { k, shapes } => {
                 let (min, max) = union_bounds(shapes);
                 let pad = [*k * 0.25; 3];

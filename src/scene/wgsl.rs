@@ -2,7 +2,7 @@ use std::{fmt, fmt::Write};
 
 use super::{Material, Shape, Shape2};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Value {
     Inline(String),
     Local(usize),
@@ -252,6 +252,11 @@ impl Block {
                 let sample = self.shape3(shape, p);
                 self.opacity(sample, *opacity)
             }
+            MaterialRefraction { ior, shape } => {
+                let mut sample = self.shape3(shape, p);
+                sample.ior = (*ior != 1.0).then(|| (*ior).into());
+                sample
+            }
             SmoothUnion { k, shapes } => self.fold(shapes, p, *k, Csg::Union, Self::shape3),
             SmoothIntersection { k, shapes } => {
                 self.fold(shapes, p, *k, Csg::Intersection, Self::shape3)
@@ -357,6 +362,11 @@ impl Block {
                 let sample = self.shape2(shape, p);
                 return self.opacity(sample, *opacity);
             }
+            MaterialRefraction { ior, shape } => {
+                let mut sample = self.shape2(shape, p);
+                sample.ior = (*ior != 1.0).then(|| (*ior).into());
+                return sample;
+            }
             SmoothUnion { k, shapes } => return self.fold(shapes, p, *k, Csg::Union, Self::shape2),
             SmoothIntersection { k, shapes } => {
                 return self.fold(shapes, p, *k, Csg::Intersection, Self::shape2);
@@ -428,7 +438,28 @@ impl Block {
                 x
             ))
         };
-        Sample { distance, material }
+        Sample {
+            distance,
+            material,
+            ior: match x {
+                0.0 => a.ior,
+                1.0 => b.ior,
+                _ => self.blend_ior(a.ior, b.ior, x.into()),
+            },
+        }
+    }
+
+    fn blend_ior(&mut self, a: Option<Value>, b: Option<Value>, weight: Value) -> Option<Value> {
+        if a == b {
+            return a;
+        }
+        Some(call!(
+            self,
+            "mix",
+            a.unwrap_or_else(|| 1.0.into()),
+            b.unwrap_or_else(|| 1.0.into()),
+            weight
+        ))
     }
 
     fn fold<S>(
@@ -445,20 +476,25 @@ impl Block {
         let mut acc = lower(self, first, p.clone());
         for shape in rest {
             let next = lower(self, shape, p.clone());
+            let mix_material = !acc.material.same_constant(&next.material);
+            let mix_ior = acc.ior != next.ior;
             if let Some(weight_fn) = op.weight_fn()
-                && !acc.material.same_constant(&next.material)
+                && (mix_material || mix_ior)
             {
                 let weight = self.call(
                     weight_fn,
                     &[acc.distance.clone(), next.distance.clone(), k.into()],
                 );
-                acc.material = MaterialValue::Local(call!(
-                    self,
-                    "mix",
-                    acc.material.value(),
-                    next.material.value(),
-                    weight
-                ));
+                if mix_material {
+                    acc.material = MaterialValue::Local(call!(
+                        self,
+                        "mix",
+                        acc.material.value(),
+                        next.material.value(),
+                        weight.clone()
+                    ));
+                }
+                acc.ior = self.blend_ior(acc.ior, next.ior, weight);
             }
             acc.distance = self.call(op.distance_fn(), &[acc.distance, next.distance, k.into()]);
         }
@@ -493,6 +529,7 @@ impl Csg {
 struct Sample {
     distance: Value,
     material: MaterialValue,
+    ior: Option<Value>,
 }
 
 impl Sample {
@@ -500,6 +537,7 @@ impl Sample {
         Self {
             distance,
             material: MaterialValue::Constant(material),
+            ior: None,
         }
     }
 }
@@ -530,6 +568,12 @@ pub(super) fn emit_scene(shape: &Shape) -> String {
     let sample = block.shape3(shape, Value::Inline("p".to_owned()));
     let mut wgsl = String::new();
     block.emit(&mut wgsl, "scene_sdf", "f32", sample.distance);
+    block.emit(
+        &mut wgsl,
+        "scene_ior",
+        "f32",
+        sample.ior.unwrap_or_else(|| 1.0.into()),
+    );
     block.emit(
         &mut wgsl,
         "scene_material",
