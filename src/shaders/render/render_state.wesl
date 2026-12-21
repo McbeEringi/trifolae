@@ -1,3 +1,5 @@
+public const MIN_TRANSMITTANCE: f32 = 0.01;
+
 public struct Viewport {
     view: vec4<f32>, // width, height, yaw, pitch
     camera: vec4<f32>, // distance, perspective focal scale, orthographic flag, morph amount

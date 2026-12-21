@@ -79,9 +79,12 @@ cargo run --release -- --validate-shader
 
 - `src/scene.rs`: 内部形状、WGSL生成、CPU側距離評価
 - `src/rhai_scene.rs`: Rhai APIと形状データの構築
-- `src/main.wesl`: レイマーチング、材質合成、カメラ表示
-- `src/grid.wesl`: XYグリッド、座標ラベル、Z軸オーバーレイ
-- `src/render_state.wesl`: 描画uniform、グリフテクスチャ、共通距離fog
+- `src/shaders/render/main.wesl`: 頂点・フラグメントエントリーポイント
+- `src/shaders/render/camera.wesl`: カメラレイと被写界深度
+- `src/shaders/render/raymarch.wesl`: レイマーチ、屈折、輪郭補完、色合成
+- `src/shaders/render/scene_sampling.wesl` と `surface.wesl`: シーン遷移中のSDF・材質評価、法線、陰影、実効α
+- `src/shaders/render/guides.wesl`、`grid.wesl`、`axis.wesl`: グリッド・座標ラベル・軸とレイの交差、深度順の合成
+- `src/shaders/render/render_state.wesl`: 描画uniform、グリフテクスチャ、距離フェードとフォグ
 - `src/sdf_utils.wesl`: シーンと描画で共有する距離関数
 - `src/shader.rs`: シーン関数を仮想WESLモジュールに登録し、importを解決
 - `src/mesh.rs`: デュアルコンターリングとOBJ/STL出力

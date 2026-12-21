@@ -1,4 +1,4 @@
-import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, fog_guide_color};
+import package::render::render_state::{viewport, glyph_atlas, glyph_sampler, fog_guide_color, GuideHit, camera_distance_fade};
 
 public struct GridAxes {
     right: vec3<f32>,
@@ -133,4 +133,44 @@ public fn grid_layer(axes: GridAxes, position: vec3<f32>, ground: vec2<f32>, foo
         + vec3<f32>(0.24, 0.27, 0.31) * grid_alpha * (1.0 - label_alpha);
     let line_color = premultiplied / max(alpha, 1.0e-5);
     return fog_guide_color(line_color, alpha, position, distance, orthographic);
+}
+
+public fn primary_grid(axes: GridAxes, opacity: f32, origin: vec3<f32>, direction: vec3<f32>, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
+    let normal = cross(axes.right, axes.up);
+    let direction_normal = dot(direction, normal);
+    let abs_grid_direction = max(abs(direction_normal), 0.0001);
+    let grid_direction = select(-abs_grid_direction, abs_grid_direction, direction_normal >= 0.0);
+    let t = -dot(origin, normal) / grid_direction;
+    let hits_grid = abs(direction_normal) > 0.0001 && (orthographic || (t > 0.0 && t < ray_limit));
+    // Neighboring fragments must also supply derivatives when their rays miss the grid.
+    // In orthographic mode the guides can lie on either side of the model's depth interval.
+    let grid_t = select(clamp(t, 0.0, ray_limit), t, orthographic);
+    let position = origin + direction * grid_t;
+    let grid_xy = grid_coordinates(position, axes);
+    let footprint = fwidth(grid_xy) * (viewport.view.y / viewport.reference.y);
+    if !hits_grid { return GuideHit(ray_limit, vec4<f32>(0.0)); }
+    var grid = grid_layer(axes, position, grid_xy, footprint, t, orthographic, half_height);
+    grid.a *= camera_distance_fade(position, camera_position, t, ray_limit) * opacity;
+    return GuideHit(t, grid);
+}
+
+public fn secondary_grid(axes: GridAxes, opacity: f32, origin: vec3<f32>, direction: vec3<f32>, start_t: f32, ray_limit: f32, camera_position: vec3<f32>, orthographic: bool, half_height: f32) -> GuideHit {
+    let normal = cross(axes.right, axes.up);
+    let direction_normal = dot(direction, normal);
+    if abs(direction_normal) <= 0.0001 {
+        return GuideHit(ray_limit, vec4<f32>(0.0));
+    }
+    let distance = -dot(origin, normal) / direction_normal;
+    let t = start_t + distance;
+    if distance <= 0.0 || (!orthographic && t >= ray_limit) {
+        return GuideHit(ray_limit, vec4<f32>(0.0));
+    }
+    let position = origin + direction * distance;
+    // Estimate footprint without derivatives inside a ray-dependent branch.
+    let perspective_pixel = 2.0 * t / (viewport.camera.y * viewport.reference.y);
+    let pixel_world = select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic);
+    let footprint = pixel_world * (vec2<f32>(1.0) + abs(grid_coordinates(direction, axes) / direction_normal));
+    var grid = grid_layer(axes, position, grid_coordinates(position, axes), footprint, t, orthographic, half_height);
+    grid.a *= camera_distance_fade(position, camera_position, t, ray_limit) * opacity;
+    return GuideHit(t, grid);
 }

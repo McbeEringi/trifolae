@@ -38,12 +38,46 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
     };
 
     let mut resolver = VirtualResolver::new();
-    resolver.add_module(
-        "package::render::main"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/render/main.wesl").into(),
-    );
+    for (name, source) in [
+        (
+            "package::render::main",
+            include_str!("shaders/render/main.wesl"),
+        ),
+        (
+            "package::render::camera",
+            include_str!("shaders/render/camera.wesl"),
+        ),
+        (
+            "package::render::scene_sampling",
+            include_str!("shaders/render/scene_sampling.wesl"),
+        ),
+        (
+            "package::render::surface",
+            include_str!("shaders/render/surface.wesl"),
+        ),
+        (
+            "package::render::raymarch",
+            include_str!("shaders/render/raymarch.wesl"),
+        ),
+        (
+            "package::render::axis",
+            include_str!("shaders/render/axis.wesl"),
+        ),
+        (
+            "package::render::grid",
+            include_str!("shaders/render/grid.wesl"),
+        ),
+        (
+            "package::render::guides",
+            include_str!("shaders/render/guides.wesl"),
+        ),
+        (
+            "package::render::render_state",
+            include_str!("shaders/render/render_state.wesl"),
+        ),
+    ] {
+        resolver.add_module(name.parse().expect("valid WESL module path"), source.into());
+    }
     resolver.add_module(
         "package::render::scene"
             .parse()
@@ -51,24 +85,6 @@ pub fn compose(from: &str, to: &str) -> Result<String, String> {
         format!("{SDF_IMPORT}\n{SDF_OPS_IMPORT}\n{scene_module}").into(),
     );
     add_sdf_modules(&mut resolver);
-    resolver.add_module(
-        "package::render::axis"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/render/axis.wesl").into(),
-    );
-    resolver.add_module(
-        "package::render::grid"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/render/grid.wesl").into(),
-    );
-    resolver.add_module(
-        "package::render::render_state"
-            .parse()
-            .expect("valid WESL module path"),
-        include_str!("shaders/render/render_state.wesl").into(),
-    );
 
     let options = CompileOptions {
         keep_main: true,
