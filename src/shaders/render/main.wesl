@@ -1,12 +1,23 @@
 import package::render::scene::{scene_sdf_from, scene_sdf_to, scene_material_from, scene_material_to};
 import package::render::axis::axis_hit;
 import package::render::grid::{GridAxes, grid_axes, grid_coordinates, grid_layer};
-import package::render::render_state::{viewport, GuideHit, camera_distance_fade};
+import package::render::render_state::{viewport, GuideHit, camera_distance_fade, camera_near_fade, camera_far_fade};
 import package::sdf_ops::SceneMaterial;
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
 
 const HIT_EPSILON: f32 = 0.001;
 const NORMAL_EPSILON: f32 = 0.001;
+const BAYER_4X4 = array(
+    0u, 8u, 2u, 10u,
+    12u, 4u, 14u, 6u,
+    3u, 11u, 1u, 9u,
+    15u, 7u, 13u, 5u,
+);
+
+fn near_fade_threshold(pixel: vec2<f32>) -> f32 {
+    let cell = vec2<u32>(pixel) & vec2<u32>(3u);
+    return (f32(BAYER_4X4[cell.y * 4u + cell.x]) + 0.5) / 16.0;
+}
 
 fn scene_sdf(p: vec3<f32>) -> f32 {
     let blend = pow(viewport.camera.w, 0.3);
@@ -189,9 +200,11 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     let background = viewport.animation.yzw;
+    let near_threshold = near_fade_threshold(pixel.xy);
     var color = vec3<f32>(0.0);
     var transmittance = 1.0;
     var first_hit_t = 1.0e20;
+    var crossed_surface = false;
     var t = 0.0;
     var segment_origin = ray_origin;
     var segment_start_t = 0.0;
@@ -218,7 +231,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         if t > ray_limit { break; }
         let p = segment_origin + ray_dir * (t - segment_start_t);
         let d = scene_sdf(p);
-        if first_hit_t == 1.0e20 && d > 0.0 && d < nearest_d {
+        if !crossed_surface && d > 0.0 && d < nearest_d {
             nearest_d = d;
             nearest_t = t;
         }
@@ -226,13 +239,19 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             armed_for_surface = true;
         }
         if armed_for_surface && abs(d) < HIT_EPSILON {
+            crossed_surface = true;
+            if camera_near_fade(p, camera_position) < near_threshold {
+                armed_for_surface = false;
+                t += HIT_EPSILON * 2.5;
+                continue;
+            }
             let foreground = take_guides(&guides, t, orthographic || first_hit_t == 1.0e20 || segment_start_t > 0.0);
             color += transmittance * foreground.rgb;
             transmittance *= 1.0 - foreground.a;
             if first_hit_t == 1.0e20 { first_hit_t = t; }
             let material = scene_material(p);
             let n = normal_at(p, d);
-            let fade = camera_distance_fade(p, camera_position, t, ray_limit);
+            let fade = camera_far_fade(t, ray_limit);
             let surface_color = shade_surface(material.rgba.rgb, n, ray_dir);
             let surface_alpha = material.rgba.a * fade;
             color += transmittance * surface_alpha * surface_color;
@@ -278,16 +297,16 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Use a native-resolution pixel for silhouette coverage at every render scale.
-    if first_hit_t == 1.0e20 {
+    if !crossed_surface {
         let perspective_pixel = 2.0 * nearest_t / (viewport.camera.y * viewport.reference.y);
         let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic), 0.0005);
-        if nearest_d < pixel_world {
-            let nearest_p = ray_origin + ray_dir * nearest_t;
+        let nearest_p = ray_origin + ray_dir * nearest_t;
+        if nearest_d < pixel_world && camera_near_fade(nearest_p, camera_position) >= near_threshold {
             let foreground = take_guides(&guides, nearest_t, true);
             color += transmittance * foreground.rgb;
             transmittance *= 1.0 - foreground.a;
             let coverage = (1.0 - smoothstep(0.0, pixel_world, nearest_d))
-                * camera_distance_fade(nearest_p, camera_position, nearest_t, ray_limit);
+                * camera_far_fade(nearest_t, ray_limit);
             let material = scene_material(nearest_p);
             let n = normal_at(nearest_p, nearest_d);
             let light = normalize(vec3<f32>(-0.5, 0.8, 1.0));

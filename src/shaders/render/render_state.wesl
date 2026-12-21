@@ -14,20 +14,27 @@ public struct Viewport {
 @group(0) @binding(1) public var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(2) public var glyph_sampler: sampler;
 
-public fn camera_distance_fade(position: vec3<f32>, camera_position: vec3<f32>, ray_distance: f32, ray_limit: f32) -> f32 {
-    // An orthographic ray starts at the scene bounds. Its start plane is not a visual fade plane.
-    if viewport.camera.z > 0.5 { return 1.0; }
-    let distance = length(position - camera_position);
-    let near_span = max(viewport.camera.x * 0.17632698, 0.01);
-    let far_span = max(ray_limit * 0.17632698, 0.01);
+fn camera_near_fade_end() -> f32 {
     // Fade within a 20-degree-equivalent shell around the orbit distance.
-    // Comparing against span alone made the model stay opaque until the camera
-    // was almost inside it, since the ray distance is normally close to camera.x.
-    let near_end = max(viewport.camera.x - near_span, 0.01);
-    let far_start = max(ray_limit - far_span, near_end + 0.01);
-    let near_fade = smoothstep(0.0, near_end, distance);
-    let far_fade = 1.0 - smoothstep(far_start, ray_limit, ray_distance);
-    return near_fade * far_fade;
+    let near_span = max(viewport.camera.x * 0.17632698, 0.01);
+    return max(viewport.camera.x - near_span, 0.01);
+}
+
+public fn camera_near_fade(position: vec3<f32>, camera_position: vec3<f32>) -> f32 {
+    // The orthographic start plane follows the scene bounds.
+    if viewport.camera.z > 0.5 { return 1.0; }
+    return smoothstep(0.0, camera_near_fade_end(), length(position - camera_position));
+}
+
+public fn camera_far_fade(ray_distance: f32, ray_limit: f32) -> f32 {
+    if viewport.camera.z > 0.5 { return 1.0; }
+    let far_span = max(ray_limit * 0.17632698, 0.01);
+    let far_start = max(ray_limit - far_span, camera_near_fade_end() + 0.01);
+    return 1.0 - smoothstep(far_start, ray_limit, ray_distance);
+}
+
+public fn camera_distance_fade(position: vec3<f32>, camera_position: vec3<f32>, ray_distance: f32, ray_limit: f32) -> f32 {
+    return camera_near_fade(position, camera_position) * camera_far_fade(ray_distance, ray_limit);
 }
 
 public struct GuideHit {
