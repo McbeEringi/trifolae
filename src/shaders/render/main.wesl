@@ -6,6 +6,7 @@ import package::sdf_ops::SceneMaterial;
 import package::sdf_utils::{smooth_min, smooth_max, sphere, sd_box, sd_cylinder_z, rotate_xyz_inverse};
 
 const HIT_EPSILON: f32 = 0.001;
+const NORMAL_EPSILON: f32 = 0.001;
 
 fn scene_sdf(p: vec3<f32>) -> f32 {
     let blend = pow(viewport.camera.w, 0.3);
@@ -25,12 +26,13 @@ fn scene_material(p: vec3<f32>) -> SceneMaterial {
     return SceneMaterial(mix(previous.rgba, next.rgba, blend), mix(previous.ior, next.ior, blend));
 }
 
-fn normal_at(p: vec3<f32>) -> vec3<f32> {
-    let e = 0.001;
+fn normal_at(p: vec3<f32>, distance: f32) -> vec3<f32> {
+    // Reuse the ray march's sample for the forward differences.
+    let e = NORMAL_EPSILON;
     return normalize(vec3<f32>(
-        scene_sdf(p + vec3<f32>(e, 0.0, 0.0)) - scene_sdf(p - vec3<f32>(e, 0.0, 0.0)),
-        scene_sdf(p + vec3<f32>(0.0, e, 0.0)) - scene_sdf(p - vec3<f32>(0.0, e, 0.0)),
-        scene_sdf(p + vec3<f32>(0.0, 0.0, e)) - scene_sdf(p - vec3<f32>(0.0, 0.0, e)),
+        scene_sdf(p + vec3<f32>(e, 0.0, 0.0)) - distance,
+        scene_sdf(p + vec3<f32>(0.0, e, 0.0)) - distance,
+        scene_sdf(p + vec3<f32>(0.0, 0.0, e)) - distance,
     ));
 }
 
@@ -156,6 +158,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     let background = viewport.animation.yzw;
+    let silhouette_aa = all(viewport.view.xy >= viewport.reference.xy);
     var color = vec3<f32>(0.0);
     var transmittance = 1.0;
     var first_hit_t = 1.0e20;
@@ -165,7 +168,6 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     var medium_ior = 1.0;
     var nearest_d = 1.0e20;
     var nearest_t = 0.0;
-    var nearest_p = ray_origin;
     var armed_for_surface = true;
     let grid_orientation = select(vec3<f32>(0.0, 0.0, 1.0), orbit_direction, orthographic);
     let missed_guide = GuideHit(ray_limit, vec4<f32>(0.0));
@@ -186,10 +188,9 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         if t > ray_limit { break; }
         let p = segment_origin + ray_dir * (t - segment_start_t);
         let d = scene_sdf(p);
-        if d > 0.0 && d < nearest_d {
+        if silhouette_aa && first_hit_t == 1.0e20 && d > 0.0 && d < nearest_d {
             nearest_d = d;
             nearest_t = t;
-            nearest_p = p;
         }
         if !armed_for_surface && abs(d) > HIT_EPSILON * 3.0 {
             armed_for_surface = true;
@@ -200,7 +201,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             transmittance *= 1.0 - foreground.a;
             if first_hit_t == 1.0e20 { first_hit_t = t; }
             let material = scene_material(p);
-            let n = normal_at(p);
+            let n = normal_at(p, d);
             let fade = camera_distance_fade(p, camera_position, t, ray_limit);
             let surface_color = shade_surface(material.rgba.rgb, n, ray_dir);
             let surface_alpha = material.rgba.a * fade;
@@ -247,24 +248,24 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // A sub-pixel near miss contributes fractional coverage at the silhouette.
-    if first_hit_t == 1.0e20 {
+    if silhouette_aa && first_hit_t == 1.0e20 {
         let perspective_pixel = 2.0 * nearest_t / (viewport.camera.y * viewport.view.y);
         let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.view.y, orthographic), 0.0005);
         if nearest_d < pixel_world {
+            let nearest_p = ray_origin + ray_dir * nearest_t;
             let foreground = take_guides(&guides, nearest_t, true);
             color += transmittance * foreground.rgb;
             transmittance *= 1.0 - foreground.a;
             let coverage = (1.0 - smoothstep(0.0, pixel_world, nearest_d))
                 * camera_distance_fade(nearest_p, camera_position, nearest_t, ray_limit);
             let material = scene_material(nearest_p);
-            let n = normal_at(nearest_p);
+            let n = normal_at(nearest_p, nearest_d);
             let light = normalize(vec3<f32>(-0.5, 0.8, 1.0));
             let diffuse = max(dot(n, light), 0.0);
             let surface_color = material.rgba.rgb * (0.18 + 0.82 * diffuse);
             let near_alpha = coverage * material.rgba.a;
             color += transmittance * near_alpha * surface_color;
             transmittance *= 1.0 - near_alpha;
-            first_hit_t = nearest_t;
         }
     }
 
