@@ -29,6 +29,7 @@ viewport.setScene({ name: "scene.rhai", source: "cube(20);" }, { fitCamera: true
 | `toggleProjection()` | 透視投影と平行投影を切り替える |
 | `zoomBy(logDelta)` | 倍率を対数差分で変更する。正の値はズームアウト |
 | `setPreviewResolution(percent)` | 操作中解像度を 20〜100% の範囲で 5% 刻みに設定する |
+| `setFocusBlur(amount)` | 注視点を基準にボケ量を 0〜24 に設定する。0 で無効 |
 
 `scene` 以外の初期化オプションは省略できる。
 

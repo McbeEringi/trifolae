@@ -2,6 +2,7 @@ import { initializeEngine } from "./engine.js";
 import {
   fit_viewport,
   set_camera_view,
+  set_focus_blur,
   set_render_resolution,
   start_viewport,
   toggle_projection,
@@ -24,6 +25,7 @@ export async function createViewport(canvas, {
       toggleProjection: () => toggle_projection(),
       zoomBy: logDelta => zoom_viewport(logDelta),
       setPreviewResolution: percent => set_render_resolution(percent),
+      setFocusBlur: amount => set_focus_blur(amount),
     };
 
     function zoomFromWheel(event) {

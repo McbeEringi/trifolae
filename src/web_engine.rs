@@ -189,6 +189,15 @@ pub fn set_render_resolution(percent: u32) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
+pub fn set_focus_blur(amount: f32) -> Result<(), String> {
+    if !amount.is_finite() {
+        return Err("ボケ量が不正です".to_owned());
+    }
+    send_view_command(app::ViewCommand::SetFocusBlur(amount))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
 pub fn zoom_viewport(log_delta: f32) -> Result<(), String> {
     if !log_delta.is_finite() {
         return Err("ズーム量が不正です".to_owned());

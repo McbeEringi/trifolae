@@ -17,6 +17,7 @@ pub(crate) enum ViewCommand {
     SetFovDegrees(f32),
     #[cfg(not(target_arch = "wasm32"))]
     SetGuides(bool),
+    SetFocusBlur(f32),
     #[cfg(not(target_arch = "wasm32"))]
     SetFpsLimit(u32),
 }
@@ -27,6 +28,8 @@ pub(crate) struct ViewStatus {
     pub render_resolution_percent: u32,
     #[cfg(not(target_arch = "wasm32"))]
     pub show_guides: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub focus_blur: f32,
     #[cfg(not(target_arch = "wasm32"))]
     pub fps: f32,
     #[cfg(not(target_arch = "wasm32"))]
@@ -40,6 +43,8 @@ impl State {
             render_resolution_percent: self.render_resolution_percent,
             #[cfg(not(target_arch = "wasm32"))]
             show_guides: self.show_guides,
+            #[cfg(not(target_arch = "wasm32"))]
+            focus_blur: self.focus_blur,
             #[cfg(not(target_arch = "wasm32"))]
             fps: self.fps,
             #[cfg(not(target_arch = "wasm32"))]
@@ -77,6 +82,13 @@ impl State {
             ViewCommand::SetGuides(visible) => {
                 self.show_guides = visible;
                 self.update_camera();
+            }
+            ViewCommand::SetFocusBlur(amount) => {
+                let amount = amount.clamp(0.0, 24.0);
+                if self.focus_blur != amount {
+                    self.focus_blur = amount;
+                    self.update_camera();
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             ViewCommand::SetFpsLimit(limit) => {

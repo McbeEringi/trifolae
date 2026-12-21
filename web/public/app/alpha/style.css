@@ -30,9 +30,9 @@ button, select {
 button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 #projection[aria-pressed="true"] { border-color: #8bb9ed; background: #324d69; }
 #scenes { max-width: 15rem; }
-.resolution { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
-.resolution input { width: 7rem; }
-.resolution output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+.viewport-slider { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+.viewport-slider input { width: 7rem; }
+.viewport-slider output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 main {
   flex: 1;
   display: grid;

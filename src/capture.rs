@@ -135,6 +135,7 @@ pub(crate) async fn capture_scene(
             [1.0, 0.0, 0.0],
             true,
             0.0,
+            0.0,
             CAPTURE_BACKGROUND_COLOR,
         ),
         usage: wgpu::BufferUsages::UNIFORM,

@@ -78,6 +78,7 @@ pub(crate) fn show_log_panel(
     let panel_fill = ui.visuals().panel_fill;
     let mut fov_degrees = view.camera.fov_degrees;
     let mut guides = view.show_guides;
+    let mut focus_blur = view.focus_blur;
     let mut orthographic = view.camera.orthographic;
     let mut fps_limit = view.fps_limit as i32;
     let mut render_resolution_percent = view.render_resolution_percent as i32;
@@ -158,6 +159,17 @@ pub(crate) fn show_log_panel(
                 }
                 if ui.checkbox(&mut guides, "グリッド・軸").changed() {
                     actions.view_commands.push(ViewCommand::SetGuides(guides));
+                }
+                let blur_slider = ui.add_sized(
+                    [170.0, ui.spacing().interact_size.y],
+                    egui::Slider::new(&mut focus_blur, 0.0..=24.0)
+                        .text("ボケ量")
+                        .max_decimals(1),
+                );
+                if blur_slider.changed() {
+                    actions
+                        .view_commands
+                        .push(ViewCommand::SetFocusBlur(focus_blur));
                 }
             });
             ui.separator();

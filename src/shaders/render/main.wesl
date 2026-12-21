@@ -43,6 +43,17 @@ fn shade_surface(color: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> v
     return color * (0.18 + 0.82 * diffuse) + color * 0.18 * rim;
 }
 
+fn aperture_sample(pixel: vec2<f32>) -> vec2<f32> {
+    // Hash the render pixel without time so an idle view keeps the same sample.
+    let index = u32(pixel.x) + u32(pixel.y) * u32(viewport.view.x);
+    let state = index * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    let sample_bits = (word >> 22u) ^ word;
+    let radius = sqrt((f32(sample_bits & 65535u) + 0.5) / 65536.0);
+    let angle = (f32(sample_bits >> 16u) + 0.5) * (6.283185307 / 65536.0);
+    return radius * vec2<f32>(cos(angle), sin(angle));
+}
+
 struct Guides {
     hits: array<GuideHit, 6>, // XY, YZ, XZ grids, then X, Y, Z axes
     drawn: u32,
@@ -156,6 +167,26 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         ray_origin = camera_position + right * (uv.x * aspect * half_height) + up * (-uv.y * half_height);
         ray_dir = forward;
     }
+    let guide_origin = ray_origin;
+    let guide_direction = ray_dir;
+    let aperture_pixels = viewport.reference.z;
+    if aperture_pixels > 0.0 {
+        let sample = aperture_sample(pixel.xy);
+        let aperture_radius = aperture_pixels * (2.0 * half_height / viewport.reference.y);
+        let aperture_offset = aperture_radius * (right * sample.x + up * sample.y);
+        let focus_depth = dot(focus_point - ray_origin, forward);
+        if orthographic {
+            // Tilt around the focal plane rather than around the bounds-dependent start plane.
+            let slope = aperture_offset / max(half_height, 0.001);
+            ray_origin -= slope * focus_depth;
+            ray_dir = normalize(forward + slope);
+            ray_limit /= dot(ray_dir, forward);
+        } else {
+            let focus_hit = ray_origin + ray_dir * (focus_depth / dot(ray_dir, forward));
+            ray_origin += aperture_offset;
+            ray_dir = normalize(focus_hit - ray_origin);
+        }
+    }
 
     let background = viewport.animation.yzw;
     var color = vec3<f32>(0.0);
@@ -172,12 +203,12 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let missed_guide = GuideHit(ray_limit, vec4<f32>(0.0));
     var guides = Guides(array(missed_guide, missed_guide, missed_guide, missed_guide, missed_guide, missed_guide), 0u);
     if viewport.scale.w > 0.5 {
-        update_axis_hits(&guides, ray_origin, ray_dir, 0.0, camera_position, half_height, orthographic, ray_limit);
+        update_axis_hits(&guides, guide_origin, guide_direction, 0.0, camera_position, half_height, orthographic, ray_limit);
         for (var plane = 0u; plane < 3u; plane += 1u) {
             let opacity = viewport.grid_opacity[plane];
             if opacity > 0.0 {
                 let axes = grid_axes(plane, grid_orientation);
-                guides.hits[plane] = primary_grid(axes, opacity, ray_origin, ray_dir, ray_limit, camera_position, orthographic, half_height);
+                guides.hits[plane] = primary_grid(axes, opacity, guide_origin, guide_direction, ray_limit, camera_position, orthographic, half_height);
             }
         }
     }

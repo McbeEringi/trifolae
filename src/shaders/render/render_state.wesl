@@ -5,7 +5,7 @@ public struct Viewport {
     scale: vec4<f32>, // label crossfade, next scales, and guide visibility
     focus_point: vec4<f32>, // orbit target / orthographic fog origin
     animation: vec4<f32>, // elapsed seconds for time-dependent scene functions
-    reference: vec4<f32>, // native view width and height for screen-stable grid styling
+    reference: vec4<f32>, // native view width and height, aperture radius in native pixels
     ortho_depth: vec4<f32>, // start relative to focus point, primary length, refracted segment length
     grid_opacity: vec4<f32>, // XY, YZ, XZ
 };

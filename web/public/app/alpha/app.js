@@ -36,6 +36,8 @@ const fitButton = element("fit");
 const projectionButton = element("projection");
 const canvas = element("view");
 const resolution = element("resolution");
+const focusBlur = element("focus-blur");
+const focusBlurValue = element("focus-blur-value");
 const cameraIndicator = element("camera-indicator");
 const appLog = element("app-log");
 const saveStatus = element("save-status");
@@ -219,6 +221,10 @@ resolution.oninput = () => {
   showResolution(resolution.value);
   viewportAction(() => viewport.setPreviewResolution(resolution.valueAsNumber));
 };
+focusBlur.oninput = () => {
+  focusBlurValue.value = focusBlur.value;
+  viewportAction(() => viewport.setFocusBlur(focusBlur.valueAsNumber));
+};
 const showCamera = createCameraIndicator(cameraIndicator, axis =>
   viewportAction(() => viewport.setCameraAxis(axis)));
 appendLog("WebGPU を初期化中…");
@@ -239,6 +245,7 @@ try {
       fitButton.disabled = true;
       projectionButton.disabled = true;
       resolution.disabled = true;
+      focusBlur.disabled = true;
       cameraIndicator.hidden = true;
     },
     onFileCommand: command => {
@@ -250,6 +257,9 @@ try {
   projectionButton.disabled = false;
   showResolution(viewport.initialPreviewResolution);
   resolution.disabled = false;
+  focusBlur.value = focusBlur.defaultValue;
+  focusBlurValue.value = focusBlur.value;
+  focusBlur.disabled = false;
   if (revision !== startingRevision) schedulePreview();
 } catch (error) {
   appendLog(String(error));

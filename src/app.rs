@@ -126,6 +126,7 @@ pub(crate) struct State {
     camera: Camera,
     grid_transition: GridTransition,
     show_guides: bool,
+    focus_blur: f32,
     dragging: bool,
     panning: bool,
     last_cursor: Option<(f64, f64)>,
@@ -294,6 +295,7 @@ impl State {
                 grid_transition.opacity(Instant::now()),
                 true,
                 0.0,
+                0.0,
                 initial_background(),
             ),
         );
@@ -449,6 +451,7 @@ impl State {
             camera: initial_camera,
             grid_transition,
             show_guides: true,
+            focus_blur: 0.0,
             dragging: false,
             panning: false,
             last_cursor: None,

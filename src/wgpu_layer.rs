@@ -306,6 +306,7 @@ pub(crate) fn camera_bytes(
     scene_bounds: ([f32; 3], [f32; 3]),
     grid_opacity: [f32; 3],
     show_guides: bool,
+    focus_blur: f32,
     animation_time: f32,
     background_color: [u8; 3],
 ) -> [u8; CAMERA_UNIFORM_SIZE] {
@@ -357,7 +358,7 @@ pub(crate) fn camera_bytes(
         srgb_to_linear(background_color[2]),
         reference_width as f32,
         safe_reference_height,
-        0.0,
+        focus_blur,
         0.0,
         start_depth,
         primary_limit,
