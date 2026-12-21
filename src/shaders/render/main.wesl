@@ -158,7 +158,6 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     let background = viewport.animation.yzw;
-    let silhouette_aa = all(viewport.view.xy >= viewport.reference.xy);
     var color = vec3<f32>(0.0);
     var transmittance = 1.0;
     var first_hit_t = 1.0e20;
@@ -183,12 +182,12 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     // Front-to-back alpha compositing. Transparent surfaces do not terminate the ray.
-    for (var i = 0; i < 256; i = i + 1) {
+    for (var i = 0; i < 128; i = i + 1) {
         if transmittance < 0.01 { break; }
         if t > ray_limit { break; }
         let p = segment_origin + ray_dir * (t - segment_start_t);
         let d = scene_sdf(p);
-        if silhouette_aa && first_hit_t == 1.0e20 && d > 0.0 && d < nearest_d {
+        if first_hit_t == 1.0e20 && d > 0.0 && d < nearest_d {
             nearest_d = d;
             nearest_t = t;
         }
@@ -247,10 +246,10 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    // A sub-pixel near miss contributes fractional coverage at the silhouette.
-    if silhouette_aa && first_hit_t == 1.0e20 {
-        let perspective_pixel = 2.0 * nearest_t / (viewport.camera.y * viewport.view.y);
-        let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.view.y, orthographic), 0.0005);
+    // Use a native-resolution pixel for silhouette coverage at every render scale.
+    if first_hit_t == 1.0e20 {
+        let perspective_pixel = 2.0 * nearest_t / (viewport.camera.y * viewport.reference.y);
+        let pixel_world = max(select(perspective_pixel, 2.0 * half_height / viewport.reference.y, orthographic), 0.0005);
         if nearest_d < pixel_world {
             let nearest_p = ray_origin + ray_dir * nearest_t;
             let foreground = take_guides(&guides, nearest_t, true);
