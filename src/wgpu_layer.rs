@@ -1,8 +1,16 @@
 use crate::camera::Camera;
 
+#[cfg(target_arch = "wasm32")]
+mod web_scene;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_scene::{ScenePipeline, ScenePipelineContext};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type ScenePipeline = wgpu::RenderPipeline;
+
 pub(crate) struct SceneFrameTargets {
     _textures: [wgpu::Texture; 2],
     views: [wgpu::TextureView; 2],
+    #[cfg(not(target_arch = "wasm32"))]
     scene_bind_group: wgpu::BindGroup,
     present_bind_group: wgpu::BindGroup,
     present_uniform: wgpu::Buffer,
@@ -23,11 +31,11 @@ impl SceneFrameTargets {
         preview_width: u32,
         preview_height: u32,
         format: wgpu::TextureFormat,
-        scene_layout: &wgpu::BindGroupLayout,
+        #[cfg(not(target_arch = "wasm32"))] scene_layout: &wgpu::BindGroupLayout,
         present_layout: &wgpu::BindGroupLayout,
-        resolution: &wgpu::Buffer,
-        glyph_view: &wgpu::TextureView,
-        glyph_sampler: &wgpu::Sampler,
+        #[cfg(not(target_arch = "wasm32"))] resolution: &wgpu::Buffer,
+        #[cfg(not(target_arch = "wasm32"))] glyph_view: &wgpu::TextureView,
+        #[cfg(not(target_arch = "wasm32"))] glyph_sampler: &wgpu::Sampler,
     ) -> Self {
         let make_texture = |label: &'static str, width: u32, height: u32| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -63,6 +71,7 @@ impl SceneFrameTargets {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let scene_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SDF scene bindings"),
             layout: scene_layout,
@@ -137,6 +146,7 @@ impl SceneFrameTargets {
         Self {
             _textures: textures,
             views,
+            #[cfg(not(target_arch = "wasm32"))]
             scene_bind_group,
             present_bind_group,
             present_uniform,
@@ -147,6 +157,7 @@ impl SceneFrameTargets {
         &self.views[Self::index(target)]
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
         &self.scene_bind_group
     }
@@ -257,6 +268,7 @@ pub(crate) fn create_present_pipeline(
     (layout, pipeline)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,

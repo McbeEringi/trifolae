@@ -86,14 +86,20 @@ pub(crate) struct State {
     egui_renderer: egui_wgpu::Renderer,
     #[cfg(not(target_arch = "wasm32"))]
     egui_ctx: egui::Context,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: wgpu_layer::ScenePipeline,
+    #[cfg(target_arch = "wasm32")]
+    scene_pipeline_context: wgpu_layer::ScenePipelineContext,
+    #[cfg(not(target_arch = "wasm32"))]
     pipeline_layout: wgpu::PipelineLayout,
+    #[cfg(not(target_arch = "wasm32"))]
     scene_bind_group_layout: wgpu::BindGroupLayout,
     present_bind_group_layout: wgpu::BindGroupLayout,
     present_pipeline: wgpu::RenderPipeline,
     frame_targets: wgpu_layer::SceneFrameTargets,
     _glyph_texture: wgpu::Texture,
+    #[cfg(not(target_arch = "wasm32"))]
     glyph_view: wgpu::TextureView,
+    #[cfg(not(target_arch = "wasm32"))]
     glyph_sampler: wgpu::Sampler,
     resolution: wgpu::Buffer,
     surface: wgpu::Surface<'static>,
@@ -104,8 +110,6 @@ pub(crate) struct State {
     logs: VecDeque<String>,
     scene_view_height: u32,
     scene_input: io::SceneInput,
-    #[cfg(target_arch = "wasm32")]
-    web_fit_pending: bool,
     #[cfg(not(target_arch = "wasm32"))]
     welcome_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -116,12 +120,9 @@ pub(crate) struct State {
     export_busy: bool,
     export_progress: Option<Arc<AtomicU32>>,
     export_progress_percent: u32,
-    #[cfg(not(target_arch = "wasm32"))]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
-    #[cfg(not(target_arch = "wasm32"))]
     scene_load: scene_files::SceneLoadQueue,
-    #[cfg(not(target_arch = "wasm32"))]
-    settled_pipeline: Option<wgpu::RenderPipeline>,
+    settled_pipeline: Option<wgpu_layer::ScenePipeline>,
     scene: scene::Scene,
     render_bounds: ([f32; 3], [f32; 3]),
     current_functions: String,
@@ -201,9 +202,7 @@ impl State {
         window: Arc<Window>,
         scene_input: io::SceneInput,
         startup_error: Option<String>,
-        #[cfg(not(target_arch = "wasm32"))] event_loop_proxy: winit::event_loop::EventLoopProxy<
-            UserEvent,
-        >,
+        event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         let size = window.inner_size();
         #[cfg(not(target_arch = "wasm32"))]
@@ -281,8 +280,9 @@ impl State {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &config);
 
-        let (glyph_texture, glyph_view, glyph_sampler) =
-            wgpu_util::create_glyph_atlas(&device, &queue);
+        let (glyph_texture, glyph_view) = wgpu_util::create_glyph_atlas(&device, &queue);
+        #[cfg(not(target_arch = "wasm32"))]
+        let glyph_sampler = wgpu_util::create_glyph_sampler(&device);
 
         let resolution = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport and visual scales"),
@@ -324,6 +324,7 @@ impl State {
         }
         logs.drain(..logs.len().saturating_sub(256));
 
+        #[cfg(not(target_arch = "wasm32"))]
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("SDF uniforms and coordinate glyph atlas"),
             entries: &[
@@ -370,19 +371,34 @@ impl State {
             preview_width,
             preview_height,
             render_format,
+            #[cfg(not(target_arch = "wasm32"))]
             &layout,
             &present_bind_group_layout,
+            #[cfg(not(target_arch = "wasm32"))]
             &resolution,
+            #[cfg(not(target_arch = "wasm32"))]
             &glyph_view,
+            #[cfg(not(target_arch = "wasm32"))]
             &glyph_sampler,
         );
+        #[cfg(not(target_arch = "wasm32"))]
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF pipeline layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let pipeline =
             wgpu_layer::create_pipeline(&device, render_format, &pipeline_layout, &shader_source);
+        #[cfg(target_arch = "wasm32")]
+        let scene_pipeline_context = wgpu_layer::ScenePipelineContext::new(
+            &device,
+            render_format,
+            &resolution,
+            &glyph_view,
+        )?;
+        #[cfg(target_arch = "wasm32")]
+        let pipeline = scene_pipeline_context.create(&shader_source).await?;
         #[cfg(not(target_arch = "wasm32"))]
         let egui_ctx = egui::Context::default();
         // Wayland may not report a system theme; prefer a usable light default there.
@@ -420,13 +436,19 @@ impl State {
             #[cfg(not(target_arch = "wasm32"))]
             egui_ctx,
             pipeline,
+            #[cfg(target_arch = "wasm32")]
+            scene_pipeline_context,
+            #[cfg(not(target_arch = "wasm32"))]
             pipeline_layout,
+            #[cfg(not(target_arch = "wasm32"))]
             scene_bind_group_layout: layout,
             present_bind_group_layout,
             present_pipeline,
             frame_targets,
             _glyph_texture: glyph_texture,
+            #[cfg(not(target_arch = "wasm32"))]
             glyph_view,
+            #[cfg(not(target_arch = "wasm32"))]
             glyph_sampler,
             resolution,
             surface,
@@ -437,8 +459,6 @@ impl State {
             logs,
             scene_view_height: initial_scene_view_height,
             scene_input,
-            #[cfg(target_arch = "wasm32")]
-            web_fit_pending: false,
             #[cfg(not(target_arch = "wasm32"))]
             welcome_open,
             #[cfg(not(target_arch = "wasm32"))]
@@ -449,11 +469,8 @@ impl State {
             export_busy: false,
             export_progress: None,
             export_progress_percent: 0,
-            #[cfg(not(target_arch = "wasm32"))]
             event_loop_proxy,
-            #[cfg(not(target_arch = "wasm32"))]
             scene_load: scene_files::SceneLoadQueue::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             settled_pipeline: None,
             scene,
             render_bounds,
@@ -558,10 +575,12 @@ pub(crate) enum UserEvent {
     #[cfg(target_arch = "wasm32")]
     View(ViewCommand),
     #[cfg(target_arch = "wasm32")]
-    WebSceneChanged { input: io::SceneInput, fit: bool },
+    WebSceneChanged {
+        input: io::SceneInput,
+        fit: bool,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     SceneDialogFinished(Result<Option<io::SceneInput>, String>),
-    #[cfg(not(target_arch = "wasm32"))]
     ScenePipelineReady(Box<scene_files::ScenePipelineReady>),
     #[cfg(not(target_arch = "wasm32"))]
     ExportPathChosen(Option<PathBuf>),

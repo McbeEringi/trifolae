@@ -42,6 +42,7 @@ const offlineAssets = [
   "alpha/icon.svg",
   "core/engine.js",
   "core/trifolae.js",
+  "core/scene-pipeline.js",
   "core/export.js",
   "core/stl-worker.js",
   "core/wasm/trifolae_web_engine.js",

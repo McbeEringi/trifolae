@@ -126,7 +126,7 @@ impl ApplicationHandler<UserEvent> for App {
         {
             let proxy = self.event_loop_proxy.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let state = State::new(window, scene_input, startup_error).await;
+                let state = State::new(window, scene_input, startup_error, proxy.clone()).await;
                 let _ = proxy.send_event(UserEvent::WebReady(state.map(Box::new)));
             });
         }
@@ -220,7 +220,6 @@ impl ApplicationHandler<UserEvent> for App {
                     state.complete_scene_dialog(result);
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             UserEvent::ScenePipelineReady(ready) => {
                 if let Some(state) = &mut self.state {
                     state.complete_scene_pipeline(*ready);

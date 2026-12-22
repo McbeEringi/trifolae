@@ -5,7 +5,7 @@ const GLYPH_CELL_HEIGHT: u32 = 40;
 pub(crate) fn create_glyph_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-) -> (wgpu::Texture, wgpu::TextureView, wgpu::Sampler) {
+) -> (wgpu::Texture, wgpu::TextureView) {
     let atlas = rasterize_glyph_atlas();
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -42,15 +42,19 @@ pub(crate) fn create_glyph_atlas(
         },
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+    (texture, view)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn create_glyph_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("coordinate glyph sampler"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
-    });
-    (texture, view, sampler)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

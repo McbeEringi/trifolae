@@ -121,8 +121,8 @@ pub(crate) async fn capture_scene(
         .map_err(|error| format!("GPUデバイスを作成できません: {error}"))?;
 
     let camera = fitted_camera(scene, width, height);
-    let (_glyph_texture, glyph_view, glyph_sampler) =
-        wgpu_util::create_glyph_atlas(&device, &queue);
+    let (_glyph_texture, glyph_view) = wgpu_util::create_glyph_atlas(&device, &queue);
+    let glyph_sampler = wgpu_util::create_glyph_sampler(&device);
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("capture camera uniform"),
         contents: &wgpu_layer::camera_bytes(

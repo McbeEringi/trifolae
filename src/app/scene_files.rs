@@ -4,9 +4,7 @@ use crate::time::Instant;
 
 use crate::{io, rhai_scene, scene::Scene, shader, wgpu_layer};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::UserEvent;
-use super::{State, ViewCommand};
+use super::{State, UserEvent, ViewCommand};
 
 pub(super) struct PreparedScene {
     pub scene: Scene,
@@ -18,7 +16,6 @@ pub(super) struct PreparedScene {
 pub(super) enum SceneLoadError {
     Script(String),
     Shader(String),
-    #[cfg(not(target_arch = "wasm32"))]
     Pipeline(String),
 }
 
@@ -27,7 +24,6 @@ impl std::fmt::Display for SceneLoadError {
         match self {
             Self::Script(error) => write!(f, "シーン記述のエラー: {error}"),
             Self::Shader(error) => write!(f, "WESLシェーダーの生成に失敗: {error}"),
-            #[cfg(not(target_arch = "wasm32"))]
             Self::Pipeline(error) => write!(f, "描画パイプラインを作成できません: {error}"),
         }
     }
@@ -56,21 +52,19 @@ struct SceneUpdate {
     output: VecDeque<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const SCENE_PIPELINE_CACHE_SIZE: usize = 4;
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct SceneLoadQueue {
     revision: u64,
     running: Option<u64>,
     queued: bool,
     fit_pending: bool,
-    cached_pipelines: VecDeque<(String, wgpu::RenderPipeline)>,
+    cached_pipelines: VecDeque<(String, wgpu_layer::ScenePipeline)>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl SceneLoadQueue {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_loading(&self) -> bool {
         self.running.is_some() || self.queued
     }
@@ -81,7 +75,7 @@ impl SceneLoadQueue {
         self.fit_pending |= fit;
     }
 
-    fn remember(&mut self, functions: &str, pipeline: &wgpu::RenderPipeline) {
+    fn remember(&mut self, functions: &str, pipeline: &wgpu_layer::ScenePipeline) {
         self.cached_pipelines
             .retain(|(source, _)| source != functions);
         self.cached_pipelines
@@ -107,19 +101,50 @@ impl SceneLoadQueue {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ScenePipelineReady {
     revision: u64,
     result: Result<ScenePipelines, SceneLoadError>,
     output: VecDeque<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct ScenePipelines {
     scene: Scene,
     functions: String,
-    pipeline: wgpu::RenderPipeline,
-    settled: Option<wgpu::RenderPipeline>,
+    pipeline: wgpu_layer::ScenePipeline,
+    settled: Option<wgpu_layer::ScenePipeline>,
+}
+
+async fn build_scene_pipelines(
+    scene: Scene,
+    previous: Option<String>,
+    cached: VecDeque<(String, wgpu_layer::ScenePipeline)>,
+    create: impl AsyncFn(String) -> Result<wgpu_layer::ScenePipeline, SceneLoadError>,
+) -> Result<ScenePipelines, SceneLoadError> {
+    let functions = scene.wgsl();
+    let build = async |from: &str| {
+        let shader = shader::compose(from, &functions).map_err(SceneLoadError::Shader)?;
+        create(shader).await
+    };
+    let cached = cached
+        .into_iter()
+        .find(|(source, _)| source == &functions)
+        .map(|(_, pipeline)| pipeline);
+    let settled = match cached {
+        Some(pipeline) => pipeline,
+        None => build(&functions).await?,
+    };
+    let (pipeline, settled) = if let Some(previous) = previous.filter(|source| source != &functions)
+    {
+        (build(&previous).await?, Some(settled))
+    } else {
+        (settled, None)
+    };
+    Ok(ScenePipelines {
+        scene,
+        functions,
+        pipeline,
+        settled,
+    })
 }
 
 impl State {
@@ -148,8 +173,8 @@ impl State {
         self.queue_scene_load(true);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn queue_scene_load(&mut self, fit: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
         if !self.scene_load.is_loading() {
             self.push_log("シーンを読み込み中…");
         }
@@ -157,61 +182,53 @@ impl State {
         self.start_scene_pipeline();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn start_scene_pipeline(&mut self) {
         let Some(revision) = self.scene_load.start() else {
             return;
         };
         // A document switch can display the new scene as soon as its own pipeline is ready.
         let previous = (!self.scene_load.fit_pending).then(|| self.current_functions.clone());
-        let cached_pipelines = self.scene_load.cached_pipelines.clone();
+        let cached = self.scene_load.cached_pipelines.clone();
         let source = self.scene_input.source().text.clone();
-        let device = self.device.clone();
-        let layout = self.pipeline_layout.clone();
-        let format = self.render_format;
         let proxy = self.event_loop_proxy.clone();
-        let spawn = std::thread::Builder::new()
+        #[cfg(not(target_arch = "wasm32"))]
+        let (device, layout, format) = (
+            self.device.clone(),
+            self.pipeline_layout.clone(),
+            self.render_format,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let context = self.scene_pipeline_context.clone();
+        let task = move || async move {
+            let create = async |shader: String| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let result = wgpu_layer::create_checked_pipeline(&device, format, &layout, &shader)
+                    .map_err(|error| error.to_string());
+                #[cfg(target_arch = "wasm32")]
+                let result = context.create(&shader).await;
+                result.map_err(SceneLoadError::Pipeline)
+            };
+            let (evaluated, output) = rhai_scene::compile_with_output(&source);
+            let result = match evaluated {
+                Ok(scene) => build_scene_pipelines(scene, previous, cached, create).await,
+                Err(error) => Err(SceneLoadError::Script(error)),
+            };
+            let _ = proxy.send_event(UserEvent::ScenePipelineReady(Box::new(
+                ScenePipelineReady {
+                    revision,
+                    result,
+                    output,
+                },
+            )));
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(task());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = std::thread::Builder::new()
             .name("scene-pipeline".into())
-            .spawn(move || {
-                let (scene, output) = rhai_scene::compile_with_output(&source);
-                let result = scene.map_err(SceneLoadError::Script).and_then(|scene| {
-                    let functions = scene.wgsl();
-                    let build = |from: &str| {
-                        let shader =
-                            shader::compose(from, &functions).map_err(SceneLoadError::Shader)?;
-                        wgpu_layer::create_checked_pipeline(&device, format, &layout, &shader)
-                            .map_err(|error| SceneLoadError::Pipeline(error.to_string()))
-                    };
-                    let cached = cached_pipelines
-                        .into_iter()
-                        .find(|(source, _)| source == &functions)
-                        .map(|(_, pipeline)| pipeline);
-                    let settled = match cached {
-                        Some(pipeline) => pipeline,
-                        None => build(&functions)?,
-                    };
-                    let (pipeline, settled) =
-                        if let Some(previous) = previous.filter(|source| source != &functions) {
-                            (build(&previous)?, Some(settled))
-                        } else {
-                            (settled, None)
-                        };
-                    Ok(ScenePipelines {
-                        scene,
-                        functions,
-                        pipeline,
-                        settled,
-                    })
-                });
-                let _ = proxy.send_event(UserEvent::ScenePipelineReady(Box::new(
-                    ScenePipelineReady {
-                        revision,
-                        result,
-                        output,
-                    },
-                )));
-            });
-        if let Err(error) = spawn {
+            .spawn(move || pollster::block_on(task()))
+        {
             self.complete_scene_pipeline(ScenePipelineReady {
                 revision,
                 result: Err(SceneLoadError::Pipeline(error.to_string())),
@@ -220,7 +237,6 @@ impl State {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn complete_scene_pipeline(&mut self, ready: ScenePipelineReady) {
         if let Ok(pipelines) = &ready.result {
             self.scene_load.remember(
@@ -242,6 +258,7 @@ impl State {
                 );
                 self.scene_load.fit_pending = false;
             });
+            #[cfg(not(target_arch = "wasm32"))]
             if fit && result.is_ok() {
                 self.push_log(&format!(
                     "{}を読み込みました",
@@ -266,38 +283,14 @@ impl State {
     pub(super) fn set_web_scene(&mut self, input: io::SceneInput, fit: bool) {
         crate::notify_web("scene_reload", "");
         self.scene_input = input;
-        self.web_fit_pending |= fit;
-        let fit = self.web_fit_pending;
-        let update = self.apply_current_scene(fit);
-        if update.result.is_ok() {
-            self.web_fit_pending = false;
-        }
-        self.report_scene_update(update, !fit);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn apply_current_scene(&mut self, fit: bool) -> SceneUpdate {
-        let (prepared, output) = prepare_scene(
-            &self.scene_input.source().text,
-            Some(&self.current_functions),
-        );
-        let result = prepared.map(|prepared| {
-            let pipeline = wgpu_layer::create_pipeline(
-                &self.device,
-                self.render_format,
-                &self.pipeline_layout,
-                &prepared.shader,
-            );
-            self.install_scene_pipeline(prepared.scene, prepared.functions, pipeline, true, fit);
-        });
-        SceneUpdate { result, output }
+        self.queue_scene_load(fit);
     }
 
     fn install_scene_pipeline(
         &mut self,
         scene: Scene,
         functions: String,
-        pipeline: wgpu::RenderPipeline,
+        pipeline: wgpu_layer::ScenePipeline,
         morph: bool,
         fit: bool,
     ) {
@@ -414,20 +407,8 @@ impl State {
     }
 
     pub(super) fn compact_morph_pipeline(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(pipeline) = self.settled_pipeline.take() {
             self.pipeline = pipeline;
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let shader_source = shader::compose(&self.current_functions, &self.current_functions)
-                .expect("compose settled scene shader");
-            self.pipeline = wgpu_layer::create_pipeline(
-                &self.device,
-                self.render_format,
-                &self.pipeline_layout,
-                &shader_source,
-            );
         }
         self.render_bounds = self.scene.bounds();
     }

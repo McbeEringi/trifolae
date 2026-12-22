@@ -106,10 +106,14 @@ impl State {
             preview_width,
             preview_height,
             self.render_format,
+            #[cfg(not(target_arch = "wasm32"))]
             &self.scene_bind_group_layout,
             &self.present_bind_group_layout,
+            #[cfg(not(target_arch = "wasm32"))]
             &self.resolution,
+            #[cfg(not(target_arch = "wasm32"))]
             &self.glyph_view,
+            #[cfg(not(target_arch = "wasm32"))]
             &self.glyph_sampler,
         );
         self.full_resolution_valid = false;
@@ -256,6 +260,10 @@ impl State {
                     self.viewport_background(),
                 ),
             );
+            #[cfg(target_arch = "wasm32")]
+            self.scene_pipeline_context
+                .draw(&self.pipeline, self.frame_targets.view(target));
+            #[cfg(not(target_arch = "wasm32"))]
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ray-marched SDF"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -272,11 +280,14 @@ impl State {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, self.frame_targets.bind_group(), &[]);
-            pass.set_viewport(0.0, 0.0, scene_width as f32, scene_height as f32, 0.0, 1.0);
-            pass.set_scissor_rect(0, 0, scene_width, scene_height);
-            pass.draw(0..3, 0..1);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, self.frame_targets.bind_group(), &[]);
+                pass.set_viewport(0.0, 0.0, scene_width as f32, scene_height as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, scene_width, scene_height);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.fps_refresh_only = false;
         let now = Instant::now();
