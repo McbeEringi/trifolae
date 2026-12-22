@@ -18,6 +18,7 @@ impl State {
     pub(super) fn can_open_export_dialog(&self) -> bool {
         !self.welcome_open
             && !self.file_dialog_busy
+            && !self.scene_load.is_loading()
             && !self.export_busy
             && self.export_dialog.is_none()
     }
@@ -88,6 +89,9 @@ impl State {
     }
 
     fn submit_export_dialog(&mut self) {
+        if self.scene_load.is_loading() {
+            return;
+        }
         let Some(dialog) = &mut self.export_dialog else {
             return;
         };
@@ -111,7 +115,7 @@ impl State {
     }
 
     fn start_mesh_export(&mut self, path: PathBuf, options: ExportOptions) {
-        if self.export_busy {
+        if self.export_busy || self.scene_load.is_loading() {
             return;
         }
         let scene = self.scene.clone();

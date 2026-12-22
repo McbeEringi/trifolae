@@ -149,6 +149,10 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(path) = self.startup_editor_path.take() {
                 state.open_external_editor(&path);
             }
+            if state.scene_input.has_document() {
+                state.queue_scene_load(true);
+            }
+            state.window.request_redraw();
             self.state = Some(state);
             if let Some(path) = std::mem::take(&mut self.pending_external_open_files)
                 .into_iter()
@@ -214,6 +218,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::SceneDialogFinished(result) => {
                 if let Some(state) = &mut self.state {
                     state.complete_scene_dialog(result);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            UserEvent::ScenePipelineReady(ready) => {
+                if let Some(state) = &mut self.state {
+                    state.complete_scene_pipeline(*ready);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

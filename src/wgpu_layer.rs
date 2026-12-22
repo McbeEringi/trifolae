@@ -294,6 +294,25 @@ pub(crate) fn create_pipeline(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn create_checked_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    source: &str,
+) -> Result<wgpu::RenderPipeline, wgpu::Error> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = create_pipeline(device, format, layout, source);
+    for error in [validation.pop(), internal.pop(), memory.pop()] {
+        if let Some(error) = pollster::block_on(error) {
+            return Err(error);
+        }
+    }
+    Ok(pipeline)
+}
+
 // Nine vec4<f32> values, serialized in the same order as the WGSL uniform.
 pub(crate) const CAMERA_UNIFORM_SIZE: usize = 144;
 

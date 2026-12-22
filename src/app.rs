@@ -118,6 +118,10 @@ pub(crate) struct State {
     export_progress_percent: u32,
     #[cfg(not(target_arch = "wasm32"))]
     event_loop_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    #[cfg(not(target_arch = "wasm32"))]
+    scene_load: scene_files::SceneLoadQueue,
+    #[cfg(not(target_arch = "wasm32"))]
+    settled_pipeline: Option<wgpu::RenderPipeline>,
     scene: scene::Scene,
     render_bounds: ([f32; 3], [f32; 3]),
     current_functions: String,
@@ -204,7 +208,11 @@ impl State {
         let size = window.inner_size();
         #[cfg(not(target_arch = "wasm32"))]
         let welcome_open = !scene_input.has_document();
-        let (prepared, print_output) = scene_files::prepare_scene(&scene_input.source().text, None);
+        #[cfg(not(target_arch = "wasm32"))]
+        let initial_source = io::default_scene_source();
+        #[cfg(target_arch = "wasm32")]
+        let initial_source = &scene_input.source().text;
+        let (prepared, print_output) = scene_files::prepare_scene(initial_source, None);
         #[cfg(target_arch = "wasm32")]
         crate::notify_rhai_output(print_output);
         let (prepared, initial_scene_error) = match prepared {
@@ -443,6 +451,10 @@ impl State {
             export_progress_percent: 0,
             #[cfg(not(target_arch = "wasm32"))]
             event_loop_proxy,
+            #[cfg(not(target_arch = "wasm32"))]
+            scene_load: scene_files::SceneLoadQueue::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            settled_pipeline: None,
             scene,
             render_bounds,
             current_functions: scene_function,
@@ -549,6 +561,8 @@ pub(crate) enum UserEvent {
     WebSceneChanged { input: io::SceneInput, fit: bool },
     #[cfg(not(target_arch = "wasm32"))]
     SceneDialogFinished(Result<Option<io::SceneInput>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    ScenePipelineReady(Box<scene_files::ScenePipelineReady>),
     #[cfg(not(target_arch = "wasm32"))]
     ExportPathChosen(Option<PathBuf>),
     #[cfg(not(target_arch = "wasm32"))]
